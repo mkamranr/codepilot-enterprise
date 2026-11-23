@@ -1,0 +1,24 @@
+{
+ "id": 77001,
+ "iid": 15,
+ "project_id": 42,
+ "title": "Fix: Discount above 100% produces negative invoice totals",
+ "description": "...",
+ "state": "opened",
+ "created_at": "2026-11-23T10:01:00.000Z",
+ "updated_at": "2026-11-23T10:01:00.000Z",
+ "target_branch": "main",
+ "source_branch": "ai-agent/7-discount-above-100-produces-negative-invoice",
+ "author": {
+  "id": 1001,
+  "username": "jdoe"
+ },
+ "labels": [
+  "ai-generated"
+ ],
+ "draft": false,
+ "merge_status": "checking",
+ "detailed_merge_status": "checking",
+ "sha": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+ "web_url": "https://gitlab.test/platform/billing-service/-/merge_requests/15"
+}

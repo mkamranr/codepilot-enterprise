@@ -1,0 +1,8 @@
+{
+ "access_token": "gloas-test-access-token-0002",
+ "token_type": "Bearer",
+ "expires_in": 7200,
+ "refresh_token": "glrt-test-refresh-token-0002",
+ "scope": "api read_user",
+ "created_at": 1763897200
+}

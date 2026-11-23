@@ -1,0 +1,30 @@
+[
+ {
+  "id": "t1",
+  "name": "billing",
+  "type": "tree",
+  "path": "billing",
+  "mode": "040000"
+ },
+ {
+  "id": "t2",
+  "name": "tests",
+  "type": "tree",
+  "path": "tests",
+  "mode": "040000"
+ },
+ {
+  "id": "b1",
+  "name": "README.md",
+  "type": "blob",
+  "path": "README.md",
+  "mode": "100644"
+ },
+ {
+  "id": "b2",
+  "name": "pyproject.toml",
+  "type": "blob",
+  "path": "pyproject.toml",
+  "mode": "100644"
+ }
+]

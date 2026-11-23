@@ -1,0 +1,31 @@
+# secrets
+.env
+.env.*
+!.env.example
+.dev-services.env
+
+# python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.pytest-pg/
+.dev-pg/
+
+# node
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+
+# local scratch / runtime data
+.tmp/
+data/
+*.log
+
+# editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

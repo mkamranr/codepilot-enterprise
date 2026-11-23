@@ -1,0 +1,179 @@
+# CodePilot Enterprise — single-host deployment (modular monolith).
+# The same backend image runs the API, the workflow worker, the scheduler and the sandbox worker with different
+# entrypoints. Only the sandbox worker can reach the Docker API, and only through a socket proxy limited to
+# container/image endpoints. Generated code and repository tests run in short-lived sandbox containers
+# (network "none", read-only rootfs, non-root, all capabilities dropped) — never in the API or workflow worker.
+#
+# Air-gapped: every image below must be preloaded (`docker load`) — see README "Offline installation".
+# There is intentionally no LLM server here; point the AI provider (Administration → AI & Agents) at your vLLM.
+
+x-backend: &backend
+  image: ${CODEPILOT_IMAGE_PREFIX:-codepilot}/backend:${CODEPILOT_VERSION:-0.1.0}
+  build: { context: ./backend, dockerfile: ../infrastructure/docker/backend.Dockerfile }
+  env_file: .env
+  environment:
+    DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-codepilot}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-codepilot}
+    REDIS_URL: redis://redis:6379/0
+    QDRANT_URL: http://qdrant:6333
+    REPOSITORY_DATA_DIR: /data/repositories
+  restart: unless-stopped
+  networks: [internal]
+  depends_on:
+    migrate: { condition: service_completed_successfully }
+    redis: { condition: service_healthy }
+
+services:
+  nginx:
+    image: ${CODEPILOT_IMAGE_PREFIX:-codepilot}/web:${CODEPILOT_VERSION:-0.1.0}
+    build:
+      context: ./frontend
+      dockerfile: ../infrastructure/docker/frontend.Dockerfile
+      additional_contexts: { nginxconf: ./infrastructure/nginx }
+    ports: ["${HTTP_PORT:-80}:8080"]
+    restart: unless-stopped
+    networks: [edge, internal]
+    depends_on: [backend]
+
+  backend:
+    <<: *backend
+    command: ["uvicorn", "--factory", "app.main:create_app", "--host", "0.0.0.0", "--port", "8000",
+              "--proxy-headers", "--forwarded-allow-ips", "*", "--no-server-header"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live')"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  # Runs LangGraph workflows. Checkpoints live in Postgres, so a restarted worker resumes where it stopped.
+  worker:
+    <<: *backend
+    command: ["celery", "-A", "app.workers.celery_app", "worker", "-Q", "workflows,maintenance",
+              "--concurrency", "${WORKFLOW_CONCURRENCY:-4}", "--hostname", "workflows@%h", "-O", "fair"]
+    volumes: [repository_data:/data/repositories]
+    stop_grace_period: 60s
+
+  # Celery beat: periodic stalled-task recovery (re-enqueues tasks whose worker heartbeat went stale).
+  scheduler:
+    <<: *backend
+    command: ["celery", "-A", "app.workers.celery_app", "beat", "--schedule", "/tmp/celerybeat-schedule"]
+
+  # The only component with Docker access. Runs as UID 1000 so the files it copies are writable by the sandbox user.
+  sandbox-worker:
+    <<: *backend
+    user: "1000:1000"
+    command: ["celery", "-A", "app.workers.celery_app", "worker", "-Q", "sandbox",
+              "--concurrency", "${SANDBOX_CONCURRENCY:-2}", "--hostname", "sandbox@%h"]
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-codepilot}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-codepilot}
+      REDIS_URL: redis://redis:6379/0
+      REPOSITORY_DATA_DIR: /data/repositories
+      DOCKER_HOST: tcp://docker-proxy:2375
+      # Host path == container path, so the bind mounts it asks the Docker daemon to create resolve correctly.
+      EXECUTION_DATA_DIR: ${EXECUTION_DATA_HOST_DIR:-/srv/codepilot/execution}
+      EXECUTION_DATA_HOST_DIR: ${EXECUTION_DATA_HOST_DIR:-/srv/codepilot/execution}
+    volumes:
+      - repository_data:/data/repositories:ro
+      - ${EXECUTION_DATA_HOST_DIR:-/srv/codepilot/execution}:${EXECUTION_DATA_HOST_DIR:-/srv/codepilot/execution}
+    networks: [internal, sandbox-control]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      docker-proxy: { condition: service_started }
+
+  # Restricts the Docker API to container + image endpoints; reachable only from sandbox-worker.
+  docker-proxy:
+    image: tecnativa/docker-socket-proxy:0.3
+    environment:
+      CONTAINERS: 1
+      IMAGES: 1
+      POST: 1
+      INFO: 0
+      NETWORKS: 0
+      VOLUMES: 0
+      EXEC: 0
+      BUILD: 0
+      SWARM: 0
+      SERVICES: 0
+      TASKS: 0
+      SECRETS: 0
+      SYSTEM: 0
+    volumes: ["/var/run/docker.sock:/var/run/docker.sock:ro"]
+    networks: [sandbox-control]
+    restart: unless-stopped
+
+  migrate:
+    image: ${CODEPILOT_IMAGE_PREFIX:-codepilot}/backend:${CODEPILOT_VERSION:-0.1.0}
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-codepilot}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-codepilot}
+    command: ["alembic", "upgrade", "head"]
+    networks: [internal]
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-codepilot}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-codepilot}
+    volumes: [postgres_data:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks: [internal]
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes: [redis_data:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks: [internal]
+    restart: unless-stopped
+
+  qdrant:
+    image: qdrant/qdrant:v1.12.4
+    volumes: [qdrant_data:/qdrant/storage]
+    networks: [internal]
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    profiles: [monitoring]
+    volumes:
+      - ./infrastructure/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    networks: [internal]
+
+  grafana:
+    image: grafana/grafana:11.3.1
+    profiles: [monitoring]
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-change-me}
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_PLUGINS_PLUGIN_CATALOG_URL: ""
+    volumes:
+      - ./infrastructure/grafana/provisioning:/etc/grafana/provisioning:ro
+      - grafana_data:/var/lib/grafana
+    ports: ["${GRAFANA_PORT:-3000}:3000"]
+    networks: [internal, edge]
+
+networks:
+  edge: {}
+  internal: {}
+  sandbox-control: { internal: true }
+
+volumes:
+  postgres_data: {}
+  redis_data: {}
+  qdrant_data: {}
+  repository_data: {}
+  prometheus_data: {}
+  grafana_data: {}

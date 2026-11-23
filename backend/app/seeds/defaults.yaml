@@ -1,0 +1,115 @@
+# Default configuration seeded on first start. After seeding, the database is the source of truth and
+# everything below is editable from Administration. No AI provider or model is seeded: administrators
+# register their own (e.g. internal vLLM) under Administration -> AI Providers / Model Profiles.
+
+general_settings:
+  application_name: CodePilot Enterprise
+  organization_name: Default Organization
+  default_timezone: UTC
+  default_language: en
+  session_timeout_hours: 12
+  maximum_concurrent_tasks: 5
+  default_theme: light
+  maintenance_mode: false
+
+agents:
+  - name: repository_analyzer
+    display_name: Repository Analyzer
+    description: Understands repository structure, languages, frameworks, entry points and test setup.
+    max_iterations: 1
+    timeout_seconds: 300
+    retry_limit: 2
+    allowed_tools: [read_repository_snapshot]
+  - name: issue_investigator
+    display_name: Issue Investigation Agent
+    description: Investigates the issue, separates verified facts from assumptions and proposes root causes.
+    max_iterations: 1
+    timeout_seconds: 300
+    retry_limit: 2
+    allowed_tools: [read_issue, search_repository]
+  - name: architecture_agent
+    display_name: Architecture Agent
+    description: Determines the implementation approach, impacted modules and risks.
+    max_iterations: 1
+    timeout_seconds: 300
+    retry_limit: 2
+    allowed_tools: [search_repository, read_file]
+  - name: planning_agent
+    display_name: Planning Agent
+    description: Converts the analysis into an executable, reviewable implementation plan.
+    max_iterations: 1
+    timeout_seconds: 300
+    retry_limit: 2
+    allowed_tools: [read_file]
+  - name: coding_agent
+    display_name: Coding Agent
+    description: Implements the approved plan as explicit file changes inside the task workspace.
+    max_iterations: 3
+    timeout_seconds: 600
+    retry_limit: 2
+    allowed_tools: [read_file, write_file, delete_file]
+  - name: testing_agent
+    display_name: Testing Agent
+    description: Analyzes sandbox test results and stack traces and recommends corrections.
+    max_iterations: 3
+    timeout_seconds: 300
+    retry_limit: 2
+    allowed_tools: [run_sandbox_commands]
+  - name: review_agent
+    display_name: Code Review Agent
+    description: Independently reviews the diff for correctness, security, performance and test coverage.
+    max_iterations: 2
+    timeout_seconds: 300
+    retry_limit: 2
+    allowed_tools: [read_diff, read_file]
+  - name: gitlab_agent
+    display_name: GitLab Integration Agent
+    description: Creates branches, commits and merge requests through dedicated GitLab service methods (no LLM, no shell).
+    max_iterations: 1
+    timeout_seconds: 120
+    retry_limit: 0
+    allowed_tools: [create_branch, create_commit, create_merge_request, comment_on_issue]
+    configuration: {uses_llm: false}
+
+execution_profiles:
+  - name: Python
+    language: python
+    image: codepilot/sandbox-python:1.0
+    cpu_limit: 2
+    memory_limit_mb: 2048
+    timeout_seconds: 900
+    detect_files: [pyproject.toml, requirements.txt, setup.py, setup.cfg, pytest.ini]
+    allowed_commands: ["pytest*", "python -m pytest*", "ruff check*", "ruff format --check*", "mypy*", "flake8*", "python -m unittest*"]
+    default_commands:
+      - {kind: test, command: "python -m pytest -q --junitxml=.codepilot/junit.xml"}
+      - {kind: lint, command: "ruff check .", when_exists: [ruff.toml, .ruff.toml]}
+  - name: Node.js
+    language: javascript
+    image: codepilot/sandbox-node:1.0
+    cpu_limit: 2
+    memory_limit_mb: 2048
+    timeout_seconds: 900
+    detect_files: [package.json]
+    allowed_commands: ["npm test*", "npm run test*", "npm run lint*", "npm run typecheck*", "npm run build*", "npx tsc --noEmit*"]
+    default_commands:
+      - {kind: test, command: "npm test --silent"}
+  - name: .NET
+    language: csharp
+    image: codepilot/sandbox-dotnet:1.0
+    cpu_limit: 2
+    memory_limit_mb: 4096
+    timeout_seconds: 1200
+    detect_files: ["*.sln", "*.csproj"]
+    allowed_commands: ["dotnet test*", "dotnet build*"]
+    default_commands:
+      - {kind: test, command: "dotnet test --nologo"}
+  - name: Java
+    language: java
+    image: codepilot/sandbox-java:1.0
+    cpu_limit: 2
+    memory_limit_mb: 4096
+    timeout_seconds: 1200
+    detect_files: [pom.xml, build.gradle, build.gradle.kts]
+    allowed_commands: ["mvn -o*", "gradle --offline*", "./gradlew --offline*"]
+    default_commands:
+      - {kind: test, command: "mvn -o -q test", when_exists: [pom.xml]}

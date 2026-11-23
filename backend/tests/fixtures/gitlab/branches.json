@@ -1,0 +1,37 @@
+[
+ {
+  "name": "main",
+  "merged": false,
+  "protected": true,
+  "default": true,
+  "can_push": false,
+  "web_url": "https://gitlab.test/platform/billing-service/-/tree/main",
+  "commit": {
+   "id": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+   "short_id": "a1b2c3d4",
+   "created_at": "2026-11-20T15:20:00.000Z",
+   "title": "Merge branch 'feature/invoices' into 'main'",
+   "message": "Merge branch 'feature/invoices' into 'main'",
+   "author_name": "Sam Lead",
+   "authored_date": "2026-11-20T15:20:00.000Z",
+   "committer_name": "Sam Lead",
+   "committed_date": "2026-11-20T15:20:00.000Z",
+   "web_url": "https://gitlab.test/platform/billing-service/-/commit/a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+  }
+ },
+ {
+  "name": "develop",
+  "merged": false,
+  "protected": false,
+  "default": false,
+  "can_push": true,
+  "web_url": "https://gitlab.test/platform/billing-service/-/tree/develop",
+  "commit": {
+   "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+   "short_id": "bbbbbbbb",
+   "title": "WIP: discounts",
+   "author_name": "Jane Doe",
+   "committed_date": "2026-11-19T11:00:00.000Z"
+  }
+ }
+]
