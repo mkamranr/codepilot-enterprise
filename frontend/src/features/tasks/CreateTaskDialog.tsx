@@ -1,13 +1,14 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { Check, ChevronLeft, ChevronRight, Lock, Search } from "lucide-react";
+import { ChevronLeft, ChevronRight, Lock, Search } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { Controller, useForm } from "react-hook-form";
 import { useNavigate } from "react-router-dom";
 import { z } from "zod";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogTrigger } from "@/components/ui/dialog";
+import { Dialog, DialogTrigger } from "@/components/ui/dialog";
+import { StepperDialogContent } from "@/components/ui/stepper-dialog";
 import { ErrorState, Spinner } from "@/components/ui/feedback";
 import { Field, Input, Select, Switch, Textarea } from "@/components/ui/form";
 import { get, post } from "@/lib/api";
@@ -32,7 +33,14 @@ const schema = z.object({
 });
 type FormValues = z.infer<typeof schema>;
 
-const STEPS = ["Project", "Task", "Branch", "Governance", "Review"] as const;
+const STEPS = ["Select Project", "Task Details", "Branch", "Governance", "Review & Start"] as const;
+const HEADINGS: Record<number, [string, string]> = {
+  0: ["Choose a GitLab project", "Only projects where you have at least Developer access can run tasks."],
+  1: ["Describe the task", "Link an issue so agents read its description and comments, or describe the change."],
+  2: ["Select the base branch", "Agents work on a new branch created from it; protected branches are never modified."],
+  3: ["Execution & approvals", "Choose how much autonomy agents get. Mandatory approvals are locked by policy."],
+  4: ["Review and start", "Agents start immediately; you can follow every step live on the task page."],
+};
 const STEP_FIELDS: (keyof FormValues)[][] = [["gitlab_project_id"], ["task_type", "title", "description"], ["base_branch"], [], []];
 
 const MODES: Record<string, string> = {
@@ -112,24 +120,14 @@ export function CreateTaskDialog({ trigger, project, issue }: { trigger: ReactNo
   return (
     <Dialog open={open} onOpenChange={(o) => { setOpen(o); if (!o) { setStep(project ? 1 : 0); create.reset(); } }}>
       <DialogTrigger asChild>{trigger}</DialogTrigger>
-      <DialogContent title="New engineering task" className="max-w-3xl"
+      <StepperDialogContent title="New Engineering Task" steps={STEPS} step={step}
+        heading={HEADINGS[step]?.[0]} description={HEADINGS[step]?.[1]}
         footer={<>
           <Button onClick={() => (step === (project ? 1 : 0) ? setOpen(false) : setStep(step - 1))}>{step === (project ? 1 : 0) ? "Cancel" : <><ChevronLeft /> Back</>}</Button>
           {step < STEPS.length - 1 ? <Button variant="primary" onClick={next}>Next <ChevronRight /></Button>
             : <Button variant="primary" loading={create.isPending} onClick={form.handleSubmit((vals) => create.mutate(vals))}>Start task</Button>}
         </>}>
-        <div className="grid gap-6 md:grid-cols-[180px_1fr]">
-          <ol className="space-y-1 border-r pr-4" aria-label="Steps">
-            {STEPS.map((s, i) => (
-              <li key={s} className={cn("flex items-center gap-2.5 rounded-md px-2 py-1.5 text-sm", i === step ? "bg-primary-soft font-medium text-primary" : i < step ? "text-foreground" : "text-muted-foreground")}>
-                <span className={cn("flex size-5 items-center justify-center rounded-full border text-[11px]", i < step ? "border-success bg-success text-white" : i === step ? "border-primary bg-primary text-white" : "")}>
-                  {i < step ? <Check className="size-3" strokeWidth={3} /> : i + 1}
-                </span>
-                {s}
-              </li>
-            ))}
-          </ol>
-          <div className="min-h-[340px] space-y-4">
+          <div className="space-y-4">
             {step === 0 && (
               <>
                 <div className="relative">
@@ -217,7 +215,6 @@ export function CreateTaskDialog({ trigger, project, issue }: { trigger: ReactNo
             )}
             {step === 4 && (
               <div className="space-y-3 text-sm">
-                <h4 className="font-semibold">Review</h4>
                 <dl className="grid grid-cols-[140px_1fr] gap-x-4 gap-y-2">
                   <dt className="text-muted-foreground">Project</dt><dd>{selectedProject?.path_with_namespace}</dd>
                   <dt className="text-muted-foreground">Type</dt><dd>{TASK_TYPE_LABEL[v.task_type]}</dd>
@@ -232,8 +229,7 @@ export function CreateTaskDialog({ trigger, project, issue }: { trigger: ReactNo
               </div>
             )}
           </div>
-        </div>
-      </DialogContent>
+      </StepperDialogContent>
     </Dialog>
   );
 }

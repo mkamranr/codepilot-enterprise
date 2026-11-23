@@ -80,8 +80,11 @@ API ENDPOINTS:
   maintenance/recover-stalled.
 
 UI SCREENS:
-- Login, Dashboard, Projects, Project workspace, Create task wizard, Tasks, Task Details, Approval center,
-  Activity, Admin: AI & Agents / Platform / Users & audit. Analytics shows "not yet available".
+- Login, Dashboard (period selector, engineering-impact chart, agent status), Projects (workspace with status
+  tabs + "Create New Project" stepper), Project workspace, Agents + Agent detail, Create task wizard (stepper),
+  Tasks, Task Details, Approval center, Activity, Reports, Admin Settings: Configuration / Integrations /
+  Users & Access / Audit Logs. Visual target: frontend/design.png (preview with frontend/scripts/ui-preview.mjs).
+- New aggregate APIs: /dashboard/summary?period=7d|30d|90d, /agents, /agents/{name}, /gitlab/projects/workspace.
 
 TESTS:
 - Backend (pytest, real embedded Postgres, fakeredis, respx fixtures for GitLab and vLLM): auth/OAuth, tasks and
@@ -111,7 +114,7 @@ KNOWN LIMITATIONS:
   - real model behaviour (run llm_smoke.py).
 - Semantic (Qdrant) indexing is wired in compose, but retrieval is keyword/symbol based; the index endpoints
   report "not available".
-- Analytics page and AI evaluation suite (spec §22.3) are not implemented.
+- Reports covers task/agent/token metrics from the database; the AI evaluation suite (spec §22.3) is not implemented.
 - Single organization per deployment in the UI (the data model is multi-tenant and queries are org-scoped).
 - Sandbox images contain toolchains only; project dependencies must come from derived images or an internal
   mirror because sandboxes have no network.

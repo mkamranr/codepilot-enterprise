@@ -15,8 +15,9 @@ describe("role-gated navigation", () => {
     renderRoute(<AppShell />);
     expect(await screen.findByText("Jane Doe")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /Tasks/ })).toBeInTheDocument();
-    expect(screen.queryByText("Administration")).not.toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: /AI & Agents/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Agents/ })).toBeInTheDocument();
+    expect(screen.queryByText("Admin Settings")).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Configuration/ })).not.toBeInTheDocument();
     expect(await screen.findByText("2")).toBeInTheDocument(); // pending approvals badge
   });
 
@@ -26,8 +27,11 @@ describe("role-gated navigation", () => {
       "/api/v1/dashboard/summary": DASHBOARD, "/api/v1/notifications": { unread: 0, items: [] },
     });
     renderRoute(<AppShell />);
-    expect(await screen.findByRole("link", { name: /AI & Agents/ })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /Users & Audit/ })).toBeInTheDocument();
+    await userEvent.setup().click(await screen.findByRole("button", { name: /Admin Settings/ }));
+    expect(screen.getByRole("link", { name: /Configuration/ })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Integrations/ })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Users & Access/ })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Audit Logs/ })).toBeInTheDocument();
   });
 });
 

@@ -11,11 +11,14 @@ import { NotAvailablePage } from "@/features/misc/NotAvailablePage";
 import { ProjectsPage } from "@/features/projects/ProjectsPage";
 import { ProjectWorkspacePage } from "@/features/projects/ProjectWorkspacePage";
 import { TasksPage } from "@/features/tasks/TasksPage";
+import { AgentDetailPage, AgentsPage } from "@/features/agents/AgentsPages";
+import { ReportsPage } from "@/features/reports/ReportsPage";
 
 const TaskDetailsPage = lazy(() => import("@/features/tasks/details/TaskDetailsPage"));
-const AdminAiPage = lazy(() => import("@/features/admin/AdminAiPage"));
-const AdminPlatformPage = lazy(() => import("@/features/admin/AdminPlatformPage"));
-const AdminGovernancePage = lazy(() => import("@/features/admin/AdminGovernancePage"));
+const AdminConfigurationPage = lazy(() => import("@/features/admin/AdminPages").then((m) => ({ default: m.AdminConfigurationPage })));
+const AdminIntegrationsPage = lazy(() => import("@/features/admin/AdminPages").then((m) => ({ default: m.AdminIntegrationsPage })));
+const AdminUsersPage = lazy(() => import("@/features/admin/AdminPages").then((m) => ({ default: m.AdminUsersPage })));
+const AdminAuditPage = lazy(() => import("@/features/admin/AdminPages").then((m) => ({ default: m.AdminAuditPage })));
 
 function FullPageSpinner() {
   return <div className="flex h-full items-center justify-center"><Spinner className="size-6" /></div>;
@@ -49,10 +52,18 @@ export function App() {
           <Route path="/tasks/:taskId" element={<TaskDetailsPage />} />
           <Route path="/approvals" element={<ApprovalCenterPage />} />
           <Route path="/activity" element={<ActivityPage />} />
-          <Route path="/analytics" element={<NotAvailablePage title="Analytics" description="Engineering analytics (throughput, cycle time, model usage) are not yet available in this release." />} />
-          <Route path="/admin/ai" element={<RequirePermission perm={["settings.view"]}><AdminAiPage /></RequirePermission>} />
-          <Route path="/admin/platform" element={<RequirePermission perm={["settings.view"]}><AdminPlatformPage /></RequirePermission>} />
-          <Route path="/admin/governance" element={<RequirePermission perm={["users.view", "audit.view"]}><AdminGovernancePage /></RequirePermission>} />
+          <Route path="/agents" element={<AgentsPage />} />
+          <Route path="/agents/:name" element={<AgentDetailPage />} />
+          <Route path="/reports" element={<ReportsPage />} />
+          <Route path="/analytics" element={<Navigate to="/reports" replace />} />
+          <Route path="/admin" element={<Navigate to="/admin/configuration" replace />} />
+          <Route path="/admin/configuration" element={<RequirePermission perm={["settings.view"]}><AdminConfigurationPage /></RequirePermission>} />
+          <Route path="/admin/integrations" element={<RequirePermission perm={["settings.view"]}><AdminIntegrationsPage /></RequirePermission>} />
+          <Route path="/admin/users" element={<RequirePermission perm={["users.view"]}><AdminUsersPage /></RequirePermission>} />
+          <Route path="/admin/audit" element={<RequirePermission perm={["audit.view"]}><AdminAuditPage /></RequirePermission>} />
+          <Route path="/admin/ai" element={<Navigate to="/admin/integrations" replace />} />
+          <Route path="/admin/platform" element={<Navigate to="/admin/configuration" replace />} />
+          <Route path="/admin/governance" element={<Navigate to="/admin/users" replace />} />
           <Route path="*" element={<NotAvailablePage title="Page not found" description="The page you are looking for does not exist." />} />
         </Route>
       </Routes>

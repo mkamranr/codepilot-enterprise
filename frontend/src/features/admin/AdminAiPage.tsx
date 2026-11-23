@@ -1,15 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
 import { Bot, Cpu, History, Plug, Plus, Save, Server } from "lucide-react";
 import { useEffect, useState } from "react";
-import { Page, PageHeader } from "@/components/layout/AppShell";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { EmptyState, ErrorState, Skeleton } from "@/components/ui/feedback";
 import { Field, Input, Select, Switch, Textarea } from "@/components/ui/form";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { usePermissions } from "@/hooks/useAuth";
 import { get, post, put } from "@/lib/api";
 import { formatDateTime, timeAgo } from "@/lib/utils";
 import { ConnectionResult, SecretState, Section, useSave } from "./shared";
@@ -50,7 +47,7 @@ function ProviderDialog({ provider, open, onOpenChange }: { provider?: Provider;
   );
 }
 
-function ProvidersTab({ canManage }: { canManage: boolean }) {
+export function ProvidersTab({ canManage }: { canManage: boolean }) {
   const { data, isLoading, error } = useQuery({ queryKey: ["admin", "providers"], queryFn: () => get<Provider[]>("/admin/ai/providers") });
   const [editing, setEditing] = useState<Provider | undefined>();
   const [open, setOpen] = useState(false);
@@ -118,7 +115,7 @@ function ModelDialog({ model, providers, open, onOpenChange }: { model?: ModelPr
   );
 }
 
-function ModelsTab({ canManage }: { canManage: boolean }) {
+export function ModelsTab({ canManage }: { canManage: boolean }) {
   const providers = useQuery({ queryKey: ["admin", "providers"], queryFn: () => get<Provider[]>("/admin/ai/providers") });
   const { data, isLoading, error } = useQuery({ queryKey: ["admin", "models"], queryFn: () => get<ModelProfile[]>("/admin/ai/models") });
   const [editing, setEditing] = useState<ModelProfile | undefined>();
@@ -244,7 +241,7 @@ function AgentEditor({ agent, models, canManage }: { agent: Agent; models: Model
   );
 }
 
-function AgentsTab({ canManage }: { canManage: boolean }) {
+export function AgentsTab({ canManage }: { canManage: boolean }) {
   const agents = useQuery({ queryKey: ["admin", "agents"], queryFn: () => get<Agent[]>("/admin/agents") });
   const models = useQuery({ queryKey: ["admin", "models"], queryFn: () => get<ModelProfile[]>("/admin/ai/models") });
   const [selected, setSelected] = useState<string | null>(null);
@@ -266,25 +263,5 @@ function AgentsTab({ canManage }: { canManage: boolean }) {
       </Card>
       {current && <AgentEditor agent={current} models={models.data ?? []} canManage={canManage} />}
     </div>
-  );
-}
-
-export default function AdminAiPage() {
-  const { has } = usePermissions();
-  const canManage = has("settings.manage");
-  return (
-    <Page>
-      <PageHeader title="AI & Agents" description="Configure inference endpoints, model profiles, agent limits and prompts at runtime — changes apply to the next agent step without rebuilding or restarting." />
-      <Tabs defaultValue="providers">
-        <TabsList>
-          <TabsTrigger value="providers"><Server />Providers</TabsTrigger>
-          <TabsTrigger value="models"><Cpu />Model profiles</TabsTrigger>
-          <TabsTrigger value="agents"><Bot />Agents & prompts</TabsTrigger>
-        </TabsList>
-        <TabsContent value="providers"><ProvidersTab canManage={canManage} /></TabsContent>
-        <TabsContent value="models"><ModelsTab canManage={canManage} /></TabsContent>
-        <TabsContent value="agents"><AgentsTab canManage={canManage} /></TabsContent>
-      </Tabs>
-    </Page>
   );
 }

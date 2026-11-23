@@ -1,20 +1,21 @@
 import { useQuery } from "@tanstack/react-query";
-import { ChevronRight, ExternalLink, File, Folder, GitBranch, GitMerge, Lock, Rocket, Search } from "lucide-react";
+import { ArrowRight, CheckCircle2, ChevronRight, ExternalLink, File, Folder, GitBranch, GitMerge, LayoutGrid, Lock, Play, Rocket, Search } from "lucide-react";
 import { useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
-import { Page, PageHeader } from "@/components/layout/AppShell";
+import { Page } from "@/components/layout/AppShell";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
-import { EmptyState, ErrorState, ProgressBar, Skeleton } from "@/components/ui/feedback";
-import { Input } from "@/components/ui/form";
+import { EmptyState, ErrorState, Skeleton } from "@/components/ui/feedback";
+import { Input, Select } from "@/components/ui/form";
+import { GitLabMark, PROJECT_STATUS, Pill, ProgressLine, ProjectIcon, Ring } from "@/components/ui/visuals";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { CreateTaskDialog } from "@/features/tasks/CreateTaskDialog";
 import { StatusBadge } from "@/features/tasks/components";
 import { usePermissions } from "@/hooks/useAuth";
 import { get } from "@/lib/api";
-import type { Issue, Page as PageT, Project, TaskRow } from "@/lib/types";
-import { timeAgo } from "@/lib/utils";
+import type { Issue, Page as PageT, Project, TaskEvent, TaskRow } from "@/lib/types";
+import { cn, timeAgo } from "@/lib/utils";
 
 interface Branch { name: string; default: boolean; protected: boolean; merged: boolean; web_url: string | null; commit: { short_id: string; title: string; author_name: string; committed_date: string } }
 interface TreeEntry { name: string; path: string; type: "tree" | "blob" }
@@ -117,59 +118,135 @@ export function ProjectWorkspacePage() {
     queryKey: ["tasks", "project", project?.id], enabled: Boolean(project?.id),
     queryFn: () => get<PageT<TaskRow>>("/tasks", { project_id: project!.id!, per_page: 50 }),
   });
+  const activity = useQuery({
+    queryKey: ["activity", "project", project?.id], enabled: Boolean(project?.id) && (tab === "overview" || tab === "activity"),
+    queryFn: () => get<PageT<TaskEvent>>("/activity", { project_id: project!.id!, per_page: tab === "activity" ? 100 : 5 }),
+    refetchInterval: 15_000,
+  });
+  const [branch, setBranch] = useState("");
 
   if (isLoading) return <Page><Skeleton className="h-40" /></Page>;
   if (error || !project) return <Page><ErrorState error={error ?? new Error("Project not found")} /></Page>;
   const canCreate = has("tasks.create") && project.access_level >= 30;
+  const stats = project.tasks;
+  const status = project.status ?? "not_started";
+  const branchUrl = project.web_url ? `${project.web_url}/-/tree/${encodeURIComponent(branch || project.default_branch || "")}` : null;
 
   return (
     <Page>
-      <PageHeader
-        breadcrumb={<><Link to="/projects" className="hover:text-foreground">Projects</Link><ChevronRight className="size-3" /><span>{project.name}</span></>}
-        title={<span className="flex items-center gap-3"><span className="flex size-10 items-center justify-center rounded-lg bg-primary-soft text-lg text-primary">{project.name[0]?.toUpperCase()}</span>{project.name}</span>}
-        description={project.description ?? project.path_with_namespace}
-        actions={<>
-          <Badge tone={project.access_level >= 30 ? "success" : "neutral"}>{project.access_level_name}</Badge>
-          {project.web_url && <Button asChild size="sm"><a href={project.web_url} target="_blank" rel="noreferrer">View in GitLab <ExternalLink /></a></Button>}
-          {canCreate && <CreateTaskDialog project={project} trigger={<Button size="sm" variant="primary"><Rocket /> New task</Button>} />}
-        </>}
-      />
+      <div className="mb-3 flex items-center gap-1.5 text-xs text-muted-foreground">
+        <Link to="/projects" className="hover:text-foreground">Projects</Link><ChevronRight className="size-3" /><span className="text-foreground">{project.name}</span>
+      </div>
+      <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
+        <div className="flex min-w-0 items-center gap-4">
+          <ProjectIcon name={project.name} size="lg" />
+          <div className="min-w-0">
+            <h1 className="truncate text-[26px] font-bold leading-tight tracking-tight">{project.name}</h1>
+            <p className="mt-1 truncate text-sm text-muted-foreground">{project.description || project.path_with_namespace}</p>
+          </div>
+        </div>
+        <div className="flex items-center gap-2">
+          <Pill className={cn("py-1.5", PROJECT_STATUS[status].className)}>{PROJECT_STATUS[status].label}</Pill>
+          {project.web_url && <Button asChild className="bg-primary-soft text-primary hover:bg-primary/15 border-0"><a href={project.web_url} target="_blank" rel="noreferrer">View in GitLab <ExternalLink /></a></Button>}
+          {canCreate && <CreateTaskDialog project={project} trigger={<Button variant="primary"><Rocket /> New task</Button>} />}
+        </div>
+      </div>
       <Tabs value={tab} onValueChange={(t) => setParams({ tab: t }, { replace: true })}>
         <TabsList>
-          <TabsTrigger value="overview">Overview</TabsTrigger>
-          <TabsTrigger value="repository">Repository</TabsTrigger>
-          <TabsTrigger value="issues">Issues</TabsTrigger>
-          <TabsTrigger value="branches">Branches</TabsTrigger>
+          <TabsTrigger value="overview"><LayoutGrid />Overview</TabsTrigger>
           <TabsTrigger value="tasks">Tasks</TabsTrigger>
-          <TabsTrigger value="mrs">Merge requests</TabsTrigger>
+          <TabsTrigger value="activity">Agent Activity</TabsTrigger>
+          <TabsTrigger value="mrs">Merge Requests</TabsTrigger>
+          <TabsTrigger value="issues">Issues</TabsTrigger>
+          <TabsTrigger value="repository">Repository</TabsTrigger>
+          <TabsTrigger value="branches">Branches</TabsTrigger>
         </TabsList>
-        <TabsContent value="overview">
-          <div className="grid gap-5 lg:grid-cols-3">
-            <Card className="lg:col-span-2">
-              <CardHeader title="Recent AI tasks" action={<button className="text-xs font-medium text-primary" onClick={() => setParams({ tab: "tasks" })}>View all →</button>} />
-              <CardBody className="pt-0">
-                {!tasks.data?.items.length ? <EmptyState icon={<Rocket />} title="No tasks for this project yet" /> : (
-                  <div className="divide-y">{tasks.data.items.slice(0, 6).map((t) => (
-                    <Link key={t.id} to={`/tasks/${t.id}`} className="flex items-center gap-3 py-2.5 text-sm hover:bg-muted/40">
-                      <span className="min-w-0 flex-1 truncate font-medium">{t.title}</span>
-                      <span className="w-28"><ProgressBar value={t.progress} /></span>
-                      <StatusBadge status={t.status} />
+        <TabsContent value="overview" className="space-y-6">
+          <div className="grid gap-6 lg:grid-cols-[1fr_1.25fr_1fr]">
+            <Card>
+              <CardHeader title="Project Health" />
+              <CardBody className="space-y-5 pt-1">
+                <div className="flex justify-center">
+                  <Ring size={140} stroke={14} segments={stats && stats.total ? [
+                    { value: stats.completed, color: "hsl(var(--success))" }, { value: stats.active + stats.awaiting_approval, color: "hsl(var(--info))" },
+                    { value: stats.failed, color: "hsl(var(--warning))" }, { value: Math.max(0, stats.total - stats.completed - stats.active - stats.awaiting_approval - stats.failed), color: "hsl(220 13% 85%)" },
+                  ] : [{ value: 1, color: "hsl(var(--muted))" }]}>
+                    <div className="text-2xl font-bold leading-none">{stats?.success_rate != null ? `${stats.success_rate}%` : "—"}</div>
+                    <div className="mt-1 text-[11px] text-muted-foreground">Success rate</div>
+                  </Ring>
+                </div>
+                <div className="space-y-3 text-sm">
+                  {[["Tasks Completed", stats ? `${stats.completed} / ${stats.total}` : "0 / 0"], ["Running now", stats?.active ?? 0],
+                    ["Awaiting approval", stats?.awaiting_approval ?? 0], ["Failed", stats?.failed ?? 0]].map(([k, v]) => (
+                    <div key={String(k)} className="flex items-center gap-2.5"><CheckCircle2 className="size-4 text-success" /><span className="flex-1 text-slate-600">{k}</span><span className="font-semibold">{v}</span></div>
+                  ))}
+                </div>
+              </CardBody>
+            </Card>
+            <Card>
+              <CardHeader title="Recent Activity" action={<button className="text-xs font-medium text-primary" onClick={() => setParams({ tab: "activity" })}>View all →</button>} />
+              <CardBody className="space-y-5 pt-1">
+                {!activity.data?.items.length ? <EmptyState icon={<Rocket />} title="No activity yet" description="Agent and approval events for this project appear here." /> :
+                  activity.data.items.slice(0, 4).map((e) => (
+                    <Link key={e.id} to={`/tasks/${e.task_id}`} className="flex gap-3">
+                      <span className={cn("mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-full",
+                        e.level === "error" ? "bg-danger-soft text-danger" : e.event.startsWith("agent.started") ? "bg-info-soft text-info" : "bg-success-soft text-success")}>
+                        {e.event.startsWith("agent.started") ? <Play className="size-3.5" /> : <CheckCircle2 className="size-4" />}
+                      </span>
+                      <span className="min-w-0 flex-1"><span className="line-clamp-1 text-sm font-semibold">{e.message}</span><span className="line-clamp-1 text-xs text-muted-foreground">{e.task_title}</span></span>
+                      <span className="shrink-0 text-xs text-muted-foreground">{timeAgo(e.timestamp)}</span>
                     </Link>
-                  ))}</div>
-                )}
+                  ))}
               </CardBody>
             </Card>
             <Card>
               <CardHeader title="Repository" />
-              <CardBody className="space-y-3 pt-0 text-sm">
-                <div className="flex justify-between"><span className="text-muted-foreground">Default branch</span><code className="rounded bg-muted px-1.5 text-xs">{project.default_branch}</code></div>
-                <div className="flex justify-between"><span className="text-muted-foreground">Visibility</span><span className="capitalize">{project.visibility}</span></div>
-                <div className="flex justify-between"><span className="text-muted-foreground">Branches</span><span>{branches.data?.total ?? "—"}</span></div>
-                <div className="flex justify-between"><span className="text-muted-foreground">Last activity</span><span>{timeAgo(project.last_activity_at)}</span></div>
-                <div className="flex justify-between"><span className="text-muted-foreground">Semantic index</span><Badge tone="neutral">Not yet available</Badge></div>
+              <CardBody className="space-y-5 pt-1">
+                <div className="flex items-center gap-3"><GitLabMark className="size-8" /><span className="truncate font-semibold">{project.path_with_namespace}</span></div>
+                <div>
+                  <div className="mb-1.5 text-sm font-semibold">Branch</div>
+                  <Select aria-label="Branch" value={branch || project.default_branch || ""} onChange={(e) => setBranch(e.target.value)}>
+                    {(branches.data?.items ?? [{ name: project.default_branch ?? "main", default: true, protected: false } as Branch]).map((b) => (
+                      <option key={b.name} value={b.name}>{b.name}{b.protected ? " (protected)" : ""}</option>
+                    ))}
+                  </Select>
+                </div>
+                {branchUrl && <Button asChild variant="primary" size="lg" className="w-full"><a href={branchUrl} target="_blank" rel="noreferrer">Open in GitLab <ArrowRight /></a></Button>}
+                <div className="space-y-2 border-t pt-4 text-xs">
+                  <div className="flex justify-between"><span className="text-muted-foreground">Visibility</span><span className="capitalize">{project.visibility ?? "—"}</span></div>
+                  <div className="flex justify-between"><span className="text-muted-foreground">Your access</span><span>{project.access_level_name}</span></div>
+                  <div className="flex justify-between"><span className="text-muted-foreground">Last activity</span><span>{timeAgo(project.last_activity_at)}</span></div>
+                </div>
               </CardBody>
             </Card>
           </div>
+          <Card>
+            <CardHeader title="Recent AI tasks" action={<button className="text-xs font-medium text-primary" onClick={() => setParams({ tab: "tasks" })}>View all →</button>} />
+            <CardBody className="pt-0">
+              {!tasks.data?.items.length ? <EmptyState icon={<Rocket />} title="No tasks for this project yet" description={canCreate ? "Start one from an issue or with “New task”." : undefined} /> : (
+                <div className="divide-y">{tasks.data.items.slice(0, 6).map((t) => (
+                  <Link key={t.id} to={`/tasks/${t.id}`} className="flex items-center gap-4 py-3 text-sm hover:bg-muted/40">
+                    <span className="min-w-0 flex-1 truncate font-medium">{t.title}</span>
+                    <ProgressLine value={t.progress} className="w-44" />
+                    <StatusBadge status={t.status} />
+                  </Link>
+                ))}</div>
+              )}
+            </CardBody>
+          </Card>
+        </TabsContent>
+        <TabsContent value="activity">
+          <Card>
+            {!activity.data?.items.length ? <EmptyState title="No activity yet" /> : (
+              <ul className="divide-y">{activity.data.items.map((e) => (
+                <li key={e.id}><Link to={`/tasks/${e.task_id}`} className="flex items-center gap-3 px-4 py-3 text-sm hover:bg-muted/40">
+                  <span className={cn("size-2 shrink-0 rounded-full", e.level === "error" ? "bg-danger" : e.level === "warning" ? "bg-warning" : "bg-primary")} />
+                  <span className="min-w-0 flex-1"><span className="block truncate font-medium">{e.message}</span><span className="block truncate text-xs text-muted-foreground">{e.task_title}{e.agent ? ` · ${e.agent.replace(/_/g, " ")}` : ""}</span></span>
+                  <span className="shrink-0 text-xs text-muted-foreground">{timeAgo(e.timestamp)}</span>
+                </Link></li>
+              ))}</ul>
+            )}
+          </Card>
         </TabsContent>
         <TabsContent value="repository"><RepositoryBrowser project={project} /></TabsContent>
         <TabsContent value="issues"><IssuesTab project={project} /></TabsContent>

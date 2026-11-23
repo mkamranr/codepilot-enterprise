@@ -11,7 +11,7 @@ from app.api.schemas.common import ApiModel, OkResponse
 from app.config import get_settings
 from app.core.exceptions import ApplicationError
 from app.core.rate_limit import limiter
-from app.database.models import GitLabAccount, GitLabInstance
+from app.database.models import GitLabAccount, GitLabInstance, Organization
 from app.database.session import get_db_session
 from app.dependencies import CurrentUser, client_ip, get_current_user
 from app.modules.authentication.service import AuthService
@@ -48,6 +48,7 @@ class MeResponse(BaseModel):
     role_display_name: str
     permissions: list[str]
     organization_id: uuid.UUID
+    organization_name: str | None = None
     preferences: dict
     gitlab_accounts: list[GitLabAccountInfo]
 
@@ -139,10 +140,12 @@ async def me(current: CurrentUser = Depends(get_current_user), db: AsyncSession 
         select(GitLabAccount, GitLabInstance).join(GitLabInstance, GitLabInstance.id == GitLabAccount.instance_id)
         .where(GitLabAccount.user_id == current.id))).all()
     u = current.user
+    org = await db.get(Organization, u.organization_id)
     return MeResponse(
         id=u.id, username=u.username, full_name=u.full_name, email=u.email, avatar_url=u.avatar_url,
         role=u.role.name, role_display_name=u.role.display_name, permissions=sorted(current.permissions),
-        organization_id=u.organization_id, preferences=u.preferences or {},
+        organization_id=u.organization_id, organization_name=org.name if org else None,
+        preferences=u.preferences or {},
         gitlab_accounts=[GitLabAccountInfo(
             instance_id=i.id, instance_name=i.name, gitlab_username=a.gitlab_username, scopes=a.scopes or [],
             token_expires_at=a.token_expires_at.isoformat() if a.token_expires_at else None,

@@ -11,9 +11,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.schemas.common import OkResponse, Page
 from app.core.permissions import P
-from app.database.models import GitLabInstance, Project, UserProjectPreference
+from app.database.models import EngineeringTask, GitLabInstance, Project, UserProjectPreference
 from app.database.session import get_db_session, get_session_factory
 from app.dependencies import CurrentUser, require_permission
+from app.modules.engineering_tasks.insights import project_status, project_task_stats
+from app.modules.engineering_tasks.service import TaskService
 from app.modules.gitlab.client import access_level_of
 from app.modules.gitlab.service import GitLabService
 
@@ -26,7 +28,8 @@ def svc(db: AsyncSession) -> GitLabService:
     return GitLabService(db, get_session_factory())
 
 
-def project_view(p: dict, local: Project | None = None, pref: UserProjectPreference | None = None) -> dict:
+def project_view(p: dict, local: Project | None = None, pref: UserProjectPreference | None = None,
+                 stats: dict | None = None) -> dict:
     level = access_level_of(p)
     return {
         "gitlab_project_id": p["id"],
@@ -46,6 +49,8 @@ def project_view(p: dict, local: Project | None = None, pref: UserProjectPrefere
         "indexed_at": local.indexed_at.isoformat() if local and local.indexed_at else None,
         "favorite": bool(pref and pref.favorite),
         "pinned": bool(pref and pref.pinned),
+        "tasks": stats,
+        "status": project_status(stats),
     }
 
 
@@ -90,7 +95,10 @@ async def list_projects(
         items, info = await gl.list_projects(search=search, page=page, per_page=per_page, order_by=order_by,
                                              sort=sort, min_access_level=min_access_level)
     prefs = await _prefs(db, current.id, inst.id, [p["id"] for p in items])
-    return Page(items=[project_view(p, *prefs.get(p["id"], (None, None))) for p in items], total=info.total,
+    stats = await project_task_stats(db, current, [local.id for local, _ in prefs.values()])
+    return Page(items=[project_view(p, *prefs.get(p["id"], (None, None)),
+                                    stats=stats.get(prefs[p["id"]][0].id) if p["id"] in prefs else None)
+                       for p in items], total=info.total,
                 page=page, per_page=per_page, next_page=info.next_page)
 
 
@@ -109,6 +117,43 @@ async def recent_projects(current: CurrentUser = Depends(require_permission(P.PR
             for p, pref in rows]
 
 
+@router.get("/projects/workspace")
+async def workspace_projects(current: CurrentUser = Depends(require_permission(P.PROJECTS_VIEW)),
+                             db: AsyncSession = Depends(get_db_session)):
+    """Projects the user added to their workspace (pinned) or that have tasks they can see, with task stats.
+
+    Served from CodePilot's database (no GitLab round trip); access was verified when each project was added or
+    a task was created, and task visibility is re-checked through the visible-tasks query.
+    """
+    visible_projects = TaskService(db).visible_tasks_query(current).with_only_columns(EngineeringTask.project_id)
+    pinned = select(UserProjectPreference.project_id).where(UserProjectPreference.user_id == current.id,
+                                                            UserProjectPreference.pinned.is_(True))
+    rows = (await db.execute(
+        select(Project, UserProjectPreference)
+        .outerjoin(UserProjectPreference, (UserProjectPreference.project_id == Project.id)
+                   & (UserProjectPreference.user_id == current.id))
+        .where(Project.organization_id == current.org_id,
+               Project.id.in_(visible_projects) | Project.id.in_(pinned)))).all()
+    stats = await project_task_stats(db, current, [p.id for p, _ in rows])
+    items = []
+    for p, pref in rows:
+        st = stats.get(p.id)
+        items.append({
+            "id": str(p.id), "gitlab_project_id": p.gitlab_project_id, "name": p.name,
+            "path_with_namespace": p.path_with_namespace, "description": p.description,
+            "default_branch": p.default_branch, "web_url": p.web_url, "avatar_url": p.avatar_url,
+            "favorite": bool(pref and pref.favorite), "pinned": bool(pref and pref.pinned),
+            "tasks": st, "status": project_status(st),
+            "last_activity_at": (st or {}).get("last_task_at") or (
+                pref.last_visited_at.isoformat() if pref and pref.last_visited_at else None),
+        })
+    items.sort(key=lambda i: i["last_activity_at"] or "", reverse=True)
+    counts = {"all": len(items)}
+    for status in ("active", "needs_approval", "idle", "not_started"):
+        counts[status] = sum(1 for i in items if i["status"] == status)
+    return {"items": items, "counts": counts}
+
+
 async def _pref_row(db: AsyncSession, user_id: uuid.UUID, project_id: uuid.UUID) -> UserProjectPreference:
     pref = (await db.execute(select(UserProjectPreference).where(
         UserProjectPreference.user_id == user_id, UserProjectPreference.project_id == project_id))).scalar_one_or_none()
@@ -125,7 +170,8 @@ async def get_project(gitlab_project_id: int, current: CurrentUser = Depends(req
     pref = await _pref_row(db, current.id, project.id)
     pref.last_visited_at = datetime.now(UTC)
     await db.flush()
-    return project_view(data, project, pref)
+    stats = await project_task_stats(db, current, [project.id])
+    return project_view(data, project, pref, stats.get(project.id))
 
 
 class FavoriteBody(BaseModel):

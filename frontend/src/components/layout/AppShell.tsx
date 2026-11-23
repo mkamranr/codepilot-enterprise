@@ -1,10 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import {
-  Activity, BarChart3, Bell, Bot, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, FolderGit2, LayoutDashboard,
-  ListChecks, LogOut, Search, Settings, ShieldCheck,
+  Activity, Bell, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, ClipboardList, FileBarChart, FolderOpen, Home,
+  LogOut, Plug, ScrollText, Search, Settings, SlidersHorizontal, Users, UsersRound,
 } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Link, NavLink, Outlet, useNavigate } from "react-router-dom";
+import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { useLogout, usePermissions } from "@/hooks/useAuth";
 import { get } from "@/lib/api";
@@ -15,33 +15,33 @@ import { useUiStore } from "@/lib/store";
 export function Logo({ compact = false }: { compact?: boolean }) {
   return (
     <div className="flex items-center gap-2.5">
-      <svg viewBox="0 0 32 32" className="size-8 shrink-0" aria-hidden>
-        <path d="M7 7l18 18" stroke="#5b4fe9" strokeWidth="5" strokeLinecap="round" />
-        <path d="M25 7L7 25" stroke="#e5484d" strokeWidth="5" strokeLinecap="round" />
+      <svg viewBox="0 0 32 32" className="size-9 shrink-0" aria-hidden>
+        <defs>
+          <linearGradient id="cp-a" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stopColor="#6d5dfc" /><stop offset="1" stopColor="#4f46e5" /></linearGradient>
+          <linearGradient id="cp-b" x1="1" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#f472b6" /><stop offset="1" stopColor="#fb923c" /></linearGradient>
+        </defs>
+        <path d="M8 6.5l17.5 19" stroke="url(#cp-a)" strokeWidth="6" strokeLinecap="round" />
+        <path d="M25.5 6.5L8 25.5" stroke="url(#cp-b)" strokeWidth="6" strokeLinecap="round" opacity="0.95" />
       </svg>
       {!compact && (
-        <div className="leading-tight">
-          <div className="text-[15px] font-bold tracking-tight">CodePilot</div>
-          <div className="text-xs font-medium text-muted-foreground">Enterprise</div>
+        <div className="leading-[1.15]">
+          <div className="text-[16px] font-bold tracking-tight">CodePilot</div>
+          <div className="text-[13px] font-semibold text-slate-700">Enterprise</div>
         </div>
       )}
     </div>
   );
 }
 
+const navClass = (active: boolean, collapsed: boolean) => cn(
+  "flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors [&_svg]:size-[18px] [&_svg]:shrink-0",
+  active ? "bg-primary-soft text-primary" : "text-slate-600 hover:bg-muted hover:text-foreground",
+  collapsed && "justify-center px-2",
+);
+
 function NavItem({ to, icon, label, collapsed, badge }: { to: string; icon: ReactNode; label: string; collapsed: boolean; badge?: number }) {
   return (
-    <NavLink
-      to={to}
-      title={collapsed ? label : undefined}
-      className={({ isActive }) =>
-        cn(
-          "flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium transition-colors [&_svg]:size-[18px]",
-          isActive ? "bg-primary-soft text-primary" : "text-slate-600 hover:bg-muted hover:text-foreground",
-          collapsed && "justify-center px-2",
-        )
-      }
-    >
+    <NavLink to={to} title={collapsed ? label : undefined} className={({ isActive }) => navClass(isActive, collapsed)}>
       {icon}
       {!collapsed && <span className="flex-1">{label}</span>}
       {!collapsed && badge ? <span className="rounded-full bg-warning px-1.5 text-[11px] font-semibold text-white">{badge}</span> : null}
@@ -49,59 +49,85 @@ function NavItem({ to, icon, label, collapsed, badge }: { to: string; icon: Reac
   );
 }
 
+function AdminGroup({ collapsed }: { collapsed: boolean }) {
+  const { has } = usePermissions();
+  const { pathname } = useLocation();
+  const inAdmin = pathname.startsWith("/admin");
+  const [open, setOpen] = useState(inAdmin);
+  useEffect(() => { if (inAdmin) setOpen(true); }, [inAdmin]);
+  const items: { to: string; icon: ReactNode; label: string }[] = [];
+  if (has("settings.view")) items.push({ to: "/admin/configuration", icon: <SlidersHorizontal />, label: "Configuration" }, { to: "/admin/integrations", icon: <Plug />, label: "Integrations" });
+  if (has("users.view")) items.push({ to: "/admin/users", icon: <Users />, label: "Users & Access" });
+  if (has("audit.view")) items.push({ to: "/admin/audit", icon: <ScrollText />, label: "Audit Logs" });
+  if (!items.length) return null;
+  if (collapsed) return <NavItem to={items[0]!.to} icon={<Settings />} label="Admin Settings" collapsed />;
+  return (
+    <div>
+      <button onClick={() => setOpen((o) => !o)} className={cn(navClass(false, false), "w-full", inAdmin && "text-foreground")} aria-expanded={open}>
+        <Settings /><span className="flex-1 text-left">Admin Settings</span>
+        <ChevronDown className={cn("!size-4 text-muted-foreground transition-transform", open && "rotate-180")} />
+      </button>
+      {open && (
+        <div className="mt-0.5 space-y-0.5 pl-4">
+          {items.map((i) => (
+            <NavLink key={i.to} to={i.to} className={({ isActive }) => cn(
+              "flex items-center gap-2.5 rounded-md px-3 py-1.5 text-[13px] transition-colors [&_svg]:size-3.5",
+              isActive ? "bg-primary-soft font-medium text-primary" : "text-slate-600 hover:bg-muted hover:text-foreground")}>
+              {i.icon}{i.label}
+            </NavLink>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function Sidebar() {
-  const { has, any, me } = usePermissions();
+  const { me } = usePermissions();
   const collapsed = useUiStore((s) => s.sidebarCollapsed);
   const toggle = useUiStore((s) => s.toggleSidebar);
   const logout = useLogout();
-  const { data } = useQuery({ queryKey: ["dashboard"], queryFn: () => get<DashboardSummary>("/dashboard/summary"), refetchInterval: 30_000 });
+  const { data } = useQuery({ queryKey: ["dashboard", "7d"], queryFn: () => get<DashboardSummary>("/dashboard/summary", { period: "7d" }), refetchInterval: 30_000 });
   const pending = data?.metrics.awaiting_approval ?? 0;
-  const isAdmin = any("settings.view", "users.view", "audit.view", "system.health_view");
   return (
-    <aside className={cn("flex h-full shrink-0 flex-col border-r bg-card transition-[width]", collapsed ? "w-[68px]" : "w-60")}>
-      <div className={cn("flex h-16 items-center px-5", collapsed && "justify-center px-0")}>
+    <aside className={cn("flex h-full shrink-0 flex-col border-r bg-card transition-[width]", collapsed ? "w-[72px]" : "w-64")}>
+      <div className={cn("flex h-[72px] items-center px-6", collapsed && "justify-center px-0")}>
         <Link to="/dashboard" aria-label="CodePilot Enterprise home"><Logo compact={collapsed} /></Link>
       </div>
-      <nav className="flex-1 space-y-1 overflow-y-auto px-3 py-2" aria-label="Main">
-        <NavItem to="/dashboard" icon={<LayoutDashboard />} label="Dashboard" collapsed={collapsed} />
-        <NavItem to="/projects" icon={<FolderGit2 />} label="Projects" collapsed={collapsed} />
-        <NavItem to="/tasks" icon={<ListChecks />} label="Tasks" collapsed={collapsed} />
+      <nav className="flex-1 space-y-1 overflow-y-auto px-4 py-3" aria-label="Main">
+        <NavItem to="/dashboard" icon={<Home />} label="Dashboard" collapsed={collapsed} />
+        <NavItem to="/agents" icon={<UsersRound />} label="Agents" collapsed={collapsed} />
+        <NavItem to="/projects" icon={<FolderOpen />} label="Projects" collapsed={collapsed} />
+        <NavItem to="/tasks" icon={<ClipboardList />} label="Tasks" collapsed={collapsed} />
         <NavItem to="/approvals" icon={<CheckCircle2 />} label="Approvals" collapsed={collapsed} badge={pending} />
         <NavItem to="/activity" icon={<Activity />} label="Activity" collapsed={collapsed} />
-        <NavItem to="/analytics" icon={<BarChart3 />} label="Analytics" collapsed={collapsed} />
-        {isAdmin && (
-          <>
-            <div className={cn("px-3 pb-1 pt-5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground", collapsed && "sr-only")}>Administration</div>
-            {has("settings.view") && <NavItem to="/admin/ai" icon={<Bot />} label="AI & Agents" collapsed={collapsed} />}
-            {has("settings.view") && <NavItem to="/admin/platform" icon={<Settings />} label="Platform" collapsed={collapsed} />}
-            {any("users.view", "audit.view") && <NavItem to="/admin/governance" icon={<ShieldCheck />} label="Users & Audit" collapsed={collapsed} />}
-          </>
-        )}
+        <NavItem to="/reports" icon={<FileBarChart />} label="Reports" collapsed={collapsed} />
+        <AdminGroup collapsed={collapsed} />
       </nav>
-      <div className="border-t p-3">
+      <div className="p-3">
         <DropdownMenu.Root>
-          <DropdownMenu.Trigger className={cn("flex w-full items-center gap-3 rounded-md p-2 text-left hover:bg-muted", collapsed && "justify-center")}>
-            <Avatar name={me?.full_name ?? me?.username ?? "?"} url={me?.avatar_url} />
+          <DropdownMenu.Trigger className={cn("flex w-full items-center gap-3 rounded-lg p-2 text-left hover:bg-muted", collapsed && "justify-center")}>
+            <Avatar name={me?.full_name ?? me?.username ?? "?"} url={me?.avatar_url} size={36} />
             {!collapsed && (
               <div className="min-w-0 flex-1">
-                <div className="truncate text-sm font-medium">{me?.full_name ?? me?.username}</div>
-                <div className="truncate text-xs text-muted-foreground">{me?.role_display_name}</div>
+                <div className="truncate text-sm font-semibold">{me?.full_name ?? me?.username}</div>
+                <div className="truncate text-xs text-muted-foreground">{me?.email ?? `@${me?.username ?? ""}`}</div>
               </div>
             )}
             {!collapsed && <ChevronRight className="size-4 text-muted-foreground" />}
           </DropdownMenu.Trigger>
           <DropdownMenu.Portal>
-            <DropdownMenu.Content side="right" align="end" sideOffset={8} className="z-50 min-w-48 rounded-md border bg-card p-1 shadow-lg">
-              <div className="px-2 py-1.5 text-xs text-muted-foreground">Signed in via GitLab as <b>@{me?.username}</b></div>
+            <DropdownMenu.Content side="right" align="end" sideOffset={8} className="z-50 min-w-52 rounded-lg border bg-card p-1 shadow-lg">
+              <div className="px-2 py-1.5 text-xs text-muted-foreground">Signed in via GitLab as <b>@{me?.username}</b> · {me?.role_display_name}</div>
+              <DropdownMenu.Item onSelect={toggle} className="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-sm outline-none hover:bg-muted">
+                {collapsed ? <ChevronRight className="size-4" /> : <ChevronLeft className="size-4" />} {collapsed ? "Expand sidebar" : "Collapse sidebar"}
+              </DropdownMenu.Item>
               <DropdownMenu.Item onSelect={logout} className="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-sm outline-none hover:bg-muted">
                 <LogOut className="size-4" /> Sign out
               </DropdownMenu.Item>
             </DropdownMenu.Content>
           </DropdownMenu.Portal>
         </DropdownMenu.Root>
-        <button onClick={toggle} className="mt-1 flex w-full items-center justify-center rounded-md p-1.5 text-muted-foreground hover:bg-muted" aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}>
-          {collapsed ? <ChevronRight className="size-4" /> : <ChevronLeft className="size-4" />}
-        </button>
       </div>
     </aside>
   );
@@ -141,26 +167,37 @@ function Topbar() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
   return (
-    <header className="flex h-16 shrink-0 items-center gap-4 border-b bg-card px-6">
-      <div className="flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-sm font-medium">
-        {me?.gitlab_accounts[0]?.instance_name ?? "GitLab"} <ChevronDown className="size-3.5 text-muted-foreground" />
-      </div>
+    <header className="flex h-[72px] shrink-0 items-center gap-4 border-b bg-card px-8">
+      <DropdownMenu.Root>
+        <DropdownMenu.Trigger className="flex items-center gap-2 rounded-lg border px-3 py-2 text-sm font-semibold hover:bg-muted">
+          {me?.organization_name ?? "Organization"} <ChevronDown className="size-4 text-muted-foreground" />
+        </DropdownMenu.Trigger>
+        <DropdownMenu.Portal>
+          <DropdownMenu.Content align="start" sideOffset={6} className="z-50 min-w-64 rounded-lg border bg-card p-1 shadow-lg">
+            <div className="px-3 py-2 text-xs text-muted-foreground">Organization</div>
+            <div className="flex items-center justify-between rounded px-3 py-2 text-sm font-medium">{me?.organization_name}<CheckCircle2 className="size-4 text-primary" /></div>
+            {me?.gitlab_accounts.map((a) => (
+              <div key={a.instance_id} className="border-t px-3 py-2 text-xs text-muted-foreground">GitLab: <b className="text-foreground">{a.instance_name}</b> as @{a.gitlab_username}</div>
+            ))}
+          </DropdownMenu.Content>
+        </DropdownMenu.Portal>
+      </DropdownMenu.Root>
       <form
-        className="mx-auto flex w-full max-w-md items-center gap-2 rounded-md border bg-background px-3 py-1.5"
+        className="mx-auto flex w-full max-w-md items-center gap-2 rounded-lg border bg-background px-3 py-2"
         onSubmit={(e) => { e.preventDefault(); navigate(`/projects?search=${encodeURIComponent(q)}`); }}
         role="search"
       >
         <Search className="size-4 text-muted-foreground" />
-        <input ref={inputRef} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search projects…" className="w-full bg-transparent text-sm outline-none placeholder:text-muted-foreground" aria-label="Search projects" />
-        <kbd className="rounded border bg-card px-1.5 text-[10px] text-muted-foreground">Ctrl K</kbd>
+        <input ref={inputRef} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search..." className="w-full bg-transparent text-sm outline-none placeholder:text-muted-foreground" aria-label="Search projects" />
+        <kbd className="whitespace-nowrap font-sans text-xs text-muted-foreground">Ctrl + K</kbd>
       </form>
       <DropdownMenu.Root>
-        <DropdownMenu.Trigger className="relative rounded-md p-2 text-muted-foreground hover:bg-muted" aria-label="Notifications">
+        <DropdownMenu.Trigger className="relative rounded-md p-2 text-slate-700 hover:bg-muted" aria-label="Notifications">
           <Bell className="size-5" />
           {notes?.unread ? <span className="absolute right-1.5 top-1.5 size-2 rounded-full bg-danger" /> : null}
         </DropdownMenu.Trigger>
         <DropdownMenu.Portal>
-          <DropdownMenu.Content align="end" sideOffset={8} className="z-50 w-80 rounded-md border bg-card p-1 shadow-lg">
+          <DropdownMenu.Content align="end" sideOffset={8} className="z-50 w-80 rounded-lg border bg-card p-1 shadow-lg">
             <div className="px-3 py-2 text-xs font-semibold">Notifications</div>
             {(notes?.items ?? []).slice(0, 8).map((n) => (
               <DropdownMenu.Item key={n.id} onSelect={() => n.link && navigate(n.link)} className={cn("cursor-pointer rounded px-3 py-2 text-sm outline-none hover:bg-muted", !n.read && "bg-primary-soft/50")}>
@@ -172,7 +209,7 @@ function Topbar() {
           </DropdownMenu.Content>
         </DropdownMenu.Portal>
       </DropdownMenu.Root>
-      <Avatar name={me?.full_name ?? me?.username ?? "?"} url={me?.avatar_url} />
+      <Avatar name={me?.full_name ?? me?.username ?? "?"} url={me?.avatar_url} size={36} />
     </header>
   );
 }
@@ -197,8 +234,8 @@ export function PageHeader({ title, description, actions, breadcrumb }: { title:
       {breadcrumb && <div className="mb-2 flex items-center gap-1.5 text-xs text-muted-foreground">{breadcrumb}</div>}
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0">
-          <h1 className="text-2xl font-bold tracking-tight">{title}</h1>
-          {description && <p className="mt-1 text-sm text-muted-foreground">{description}</p>}
+          <h1 className="text-[26px] font-bold leading-tight tracking-tight">{title}</h1>
+          {description && <p className="mt-1.5 text-sm text-muted-foreground">{description}</p>}
         </div>
         {actions && <div className="flex items-center gap-2">{actions}</div>}
       </div>
@@ -207,5 +244,5 @@ export function PageHeader({ title, description, actions, breadcrumb }: { title:
 }
 
 export function Page({ children, className }: { children: ReactNode; className?: string }) {
-  return <div className={cn("mx-auto max-w-[1440px] px-6 py-6 lg:px-8", className)}>{children}</div>;
+  return <div className={cn("mx-auto max-w-[1440px] px-6 py-7 lg:px-8", className)}>{children}</div>;
 }

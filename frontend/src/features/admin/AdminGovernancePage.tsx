@@ -1,13 +1,12 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight, ScrollText, Search, Users } from "lucide-react";
 import { Fragment, useState } from "react";
-import { Avatar, Page, PageHeader } from "@/components/layout/AppShell";
+import { Avatar } from "@/components/layout/AppShell";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { EmptyState, ErrorState, Skeleton } from "@/components/ui/feedback";
 import { Input, Select } from "@/components/ui/form";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { usePermissions } from "@/hooks/useAuth";
 import { get, put } from "@/lib/api";
 import type { Page as PageT } from "@/lib/types";
@@ -18,7 +17,7 @@ interface UserRow { id: string; username: string; full_name: string | null; emai
 interface RoleRow { id: string; name: string; display_name: string; permissions: string[]; editable: boolean }
 interface AuditRow { id: string; action: string; user: string | null; resource_type: string | null; resource_id: string | null; outcome: string; metadata: Record<string, unknown>; ip_address: string | null; created_at: string }
 
-function UsersTab() {
+export function UsersTab() {
   const { has, me } = usePermissions();
   const canManage = has("users.manage");
   const [search, setSearch] = useState("");
@@ -68,7 +67,7 @@ function UsersTab() {
   );
 }
 
-function AuditTab() {
+export function AuditTab() {
   const [action, setAction] = useState("");
   const [page, setPage] = useState(1);
   const [open, setOpen] = useState<string | null>(null);
@@ -109,23 +108,5 @@ function AuditTab() {
         </div>
       )}
     </Card>
-  );
-}
-
-export default function AdminGovernancePage() {
-  const { has } = usePermissions();
-  const first = has("users.view") ? "users" : "audit";
-  return (
-    <Page>
-      <PageHeader title="Users & audit" description="Roles control what users may do in CodePilot; GitLab permissions still apply to every repository action." />
-      <Tabs defaultValue={first}>
-        <TabsList>
-          {has("users.view") && <TabsTrigger value="users"><Users />Users & roles</TabsTrigger>}
-          {has("audit.view") && <TabsTrigger value="audit"><ScrollText />Audit log</TabsTrigger>}
-        </TabsList>
-        {has("users.view") && <TabsContent value="users"><UsersTab /></TabsContent>}
-        {has("audit.view") && <TabsContent value="audit"><AuditTab /></TabsContent>}
-      </Tabs>
-    </Page>
   );
 }

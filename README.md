@@ -97,4 +97,6 @@ Requirements and behaviour:
 
 ## Status
 
+Step-by-step server setup: [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+
 See [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md) for what is implemented, what was verified where, and what comes next.

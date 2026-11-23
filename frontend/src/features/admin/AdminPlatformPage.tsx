@@ -1,14 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
-import { Activity, Boxes, CheckCircle2, GitBranch, Plug, Save, Scale, Shield, XCircle } from "lucide-react";
+import { CheckCircle2, Plug, Save, XCircle } from "lucide-react";
 import { useEffect, useState } from "react";
-import { Page, PageHeader } from "@/components/layout/AppShell";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { ErrorState, Skeleton } from "@/components/ui/feedback";
 import { Field, Input, Select, Switch, Textarea } from "@/components/ui/form";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { usePermissions } from "@/hooks/useAuth";
 import { get, post, put } from "@/lib/api";
 import { formatDateTime } from "@/lib/utils";
@@ -19,7 +17,7 @@ interface ExecProfile { id: string; name: string; language: string; image: strin
 interface PolicyDoc { settings: Record<string, unknown>; effective: Record<string, unknown>; defaults: Record<string, unknown> }
 interface Health { status: string; required: { name: string; status: string; latency_ms?: number; error?: string }[]; optional?: { name: string; status: string; latency_ms?: number; error?: string }[]; workers: { running_tasks: number; stalled_tasks: number; failed_tasks: number } }
 
-function GitLabTab({ canManage }: { canManage: boolean }) {
+export function GitLabTab({ canManage, compact = false }: { canManage: boolean; compact?: boolean }) {
   const { data, isLoading, error } = useQuery({ queryKey: ["admin", "gitlab"], queryFn: () => get<GitLabConfig | null>("/admin/gitlab") });
   const [form, setForm] = useState({ name: "GitLab", base_url: "", oauth_client_id: "", oauth_client_secret: "", oauth_scopes: "api, read_user", ssl_verify: true, ca_cert_pem: "", proxy_url: "", api_timeout_seconds: 30, enabled: true });
   const [result, setResult] = useState<Record<string, unknown> | null>(null);
@@ -36,17 +34,28 @@ function GitLabTab({ canManage }: { canManage: boolean }) {
     <Section title="GitLab integration" description="Users sign in with GitLab OAuth; every GitLab call uses the signed-in user's own token and permissions.">
       {error && <ErrorState error={error} />}
       {data && (
-        <Card className={data.last_connection_check?.ok ? "border-success/30 bg-success-soft/50" : ""}>
-          <div className="flex flex-wrap items-center gap-3 px-5 py-4">
-            {data.last_connection_check?.ok ? <CheckCircle2 className="size-5 text-success" /> : <XCircle className="size-5 text-muted-foreground" />}
-            <div className="flex-1"><div className="font-medium">{data.last_connection_check?.ok ? "Connected to GitLab" : "Connection not verified"}</div>
-              <div className="text-xs text-muted-foreground">Instance: {data.base_url}{data.last_connection_check?.at ? ` · checked ${formatDateTime(String(data.last_connection_check.at))}` : ""}</div></div>
-            {canManage && <Button onClick={() => test.mutate(undefined)} loading={test.isPending}><Plug /> Test connection</Button>}
+        <div className="flex flex-wrap items-center gap-4">
+          <div className={`flex min-w-[320px] flex-1 items-center gap-3 rounded-lg border px-5 py-4 ${data.last_connection_check?.ok ? "border-success/25 bg-success-soft" : "bg-muted/60"}`}>
+            {data.last_connection_check?.ok
+              ? <span className="flex size-7 items-center justify-center rounded-full bg-success text-white"><CheckCircle2 className="size-4" /></span>
+              : <XCircle className="size-6 text-muted-foreground" />}
+            <div className="min-w-0">
+              <div className="font-semibold">{data.last_connection_check?.ok ? "Connected to GitLab" : "Connection not verified"}</div>
+              <div className="truncate text-xs text-muted-foreground">Instance: <a href={data.base_url} target="_blank" rel="noreferrer" className="text-primary hover:underline">{data.base_url}</a>
+                {data.last_connection_check?.at ? ` · checked ${formatDateTime(String(data.last_connection_check.at))}` : ""}</div>
+            </div>
           </div>
-        </Card>
+          {canManage && (
+            <div className="flex gap-2">
+              <Button size="lg" onClick={() => test.mutate(undefined)} loading={test.isPending}><Plug /> Test connection</Button>
+              <Button size="lg" variant="primary" loading={save.isPending} onClick={() => save.mutate(undefined)}><Save /> Update configuration</Button>
+            </div>
+          )}
+        </div>
       )}
       <ConnectionResult result={result} />
-      <Card>
+      {save.error && compact && <ErrorState error={save.error} />}
+      {!compact && <Card>
         <CardBody className="grid gap-3 pt-5 sm:grid-cols-2">
           <Field label="Display name"><Input disabled={!canManage} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></Field>
           <Field label="GitLab URL" required><Input disabled={!canManage} value={form.base_url} onChange={(e) => setForm({ ...form, base_url: e.target.value })} placeholder="https://gitlab.company.internal" /></Field>
@@ -61,9 +70,9 @@ function GitLabTab({ canManage }: { canManage: boolean }) {
           <div className="sm:col-span-2"><Switch label="Verify TLS certificates" checked={form.ssl_verify} disabled={!canManage} onChange={(v) => setForm({ ...form, ssl_verify: v })} /></div>
           {form.ssl_verify && <Field label="Custom CA certificate (PEM)" className="sm:col-span-2" hint={data?.ca_cert_configured ? "A custom CA is configured; paste to replace." : "For internal certificate authorities."}><Textarea disabled={!canManage} value={form.ca_cert_pem} onChange={(e) => setForm({ ...form, ca_cert_pem: e.target.value })} className="font-mono text-xs" /></Field>}
           {save.error && <div className="sm:col-span-2"><ErrorState error={save.error} /></div>}
-          {canManage && <div className="sm:col-span-2"><Button variant="primary" loading={save.isPending} onClick={() => save.mutate(undefined)}><Save /> Update configuration</Button></div>}
+          {canManage && !data && <div className="sm:col-span-2"><Button variant="primary" loading={save.isPending} onClick={() => save.mutate(undefined)}><Save /> Save configuration</Button></div>}
         </CardBody>
-      </Card>
+      </Card>}
     </Section>
   );
 }
@@ -90,7 +99,7 @@ function ProfileDialog({ profile, open, onOpenChange }: { profile?: ExecProfile;
   );
 }
 
-function ExecutionTab({ canManage }: { canManage: boolean }) {
+export function ExecutionTab({ canManage }: { canManage: boolean }) {
   const { data, isLoading, error } = useQuery({ queryKey: ["admin", "profiles"], queryFn: () => get<ExecProfile[]>("/admin/execution-profiles") });
   const [editing, setEditing] = useState<ExecProfile | undefined>();
   const [open, setOpen] = useState(false);
@@ -129,7 +138,7 @@ const WORKFLOW_TOGGLES: [string, string, string][] = [
   ["allow_self_approval", "Allow self-approval", "Task creators may approve their own tasks."],
 ];
 
-function PoliciesTab({ canManage }: { canManage: boolean }) {
+export function PoliciesTab({ canManage }: { canManage: boolean }) {
   const wf = useQuery({ queryKey: ["admin", "policy", "workflow"], queryFn: () => get<PolicyDoc>("/admin/workflow-policies") });
   const sec = useQuery({ queryKey: ["admin", "policy", "security"], queryFn: () => get<PolicyDoc>("/admin/security-policies") });
   const [w, setW] = useState<Record<string, unknown> | null>(null);
@@ -183,7 +192,7 @@ function PoliciesTab({ canManage }: { canManage: boolean }) {
   );
 }
 
-function HealthTab({ canManage }: { canManage: boolean }) {
+export function HealthTab({ canManage }: { canManage: boolean }) {
   const { has } = usePermissions();
   const { data, isLoading, error, refetch } = useQuery({ queryKey: ["admin", "health"], queryFn: () => get<Health>("/admin/system-health"), enabled: has("system.health_view"), refetchInterval: 20_000 });
   const recover = useSave(() => post("/admin/maintenance/recover-stalled"), [["admin", "health"]]);
@@ -211,28 +220,5 @@ function HealthTab({ canManage }: { canManage: boolean }) {
         </table>
       </Card>
     </Section>
-  );
-}
-
-export default function AdminPlatformPage() {
-  const { has } = usePermissions();
-  const canManage = has("settings.manage");
-  return (
-    <Page>
-      <PageHeader title="Platform configuration" description="GitLab integration, sandbox execution, governance policies and system health." />
-      <Tabs defaultValue="gitlab">
-        <TabsList>
-          <TabsTrigger value="gitlab"><GitBranch />GitLab</TabsTrigger>
-          <TabsTrigger value="execution"><Boxes />Execution</TabsTrigger>
-          <TabsTrigger value="policies"><Scale />Policies</TabsTrigger>
-          <TabsTrigger value="health"><Activity />System health</TabsTrigger>
-        </TabsList>
-        <TabsContent value="gitlab"><GitLabTab canManage={canManage} /></TabsContent>
-        <TabsContent value="execution"><ExecutionTab canManage={canManage} /></TabsContent>
-        <TabsContent value="policies"><PoliciesTab canManage={canManage} /></TabsContent>
-        <TabsContent value="health"><HealthTab canManage={canManage} /></TabsContent>
-      </Tabs>
-      <p className="mt-8 flex items-center gap-1.5 text-xs text-muted-foreground"><Shield className="size-3.5" />Every configuration change is versioned and written to the audit log.</p>
-    </Page>
   );
 }

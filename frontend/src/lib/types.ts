@@ -18,6 +18,7 @@ export interface Me {
   role_display_name: string;
   permissions: string[];
   organization_id: string;
+  organization_name?: string | null;
   preferences: Record<string, unknown>;
   gitlab_accounts: { instance_id: string; instance_name: string; gitlab_username: string; scopes: string[]; token_expires_at: string | null; connected_at: string }[];
 }
@@ -290,6 +291,98 @@ export interface Project {
   access_level_name: string;
   favorite: boolean;
   pinned: boolean;
+  tasks?: ProjectTaskStats | null;
+  status?: ProjectStatus;
+}
+
+export type ProjectStatus = "active" | "needs_approval" | "idle" | "not_started";
+
+export interface ProjectTaskStats {
+  total: number;
+  active: number;
+  awaiting_approval: number;
+  completed: number;
+  failed: number;
+  success_rate: number | null;
+  last_task_at: string | null;
+}
+
+export interface WorkspaceProject {
+  id: string;
+  gitlab_project_id: number;
+  name: string;
+  path_with_namespace: string;
+  description: string | null;
+  default_branch: string | null;
+  web_url: string | null;
+  avatar_url: string | null;
+  favorite: boolean;
+  pinned: boolean;
+  tasks: ProjectTaskStats | null;
+  status: ProjectStatus;
+  last_activity_at: string | null;
+}
+
+export interface WorkspaceProjects {
+  items: WorkspaceProject[];
+  counts: Record<"all" | ProjectStatus, number>;
+}
+
+export type AgentStatus = "healthy" | "busy" | "offline";
+
+export interface AgentCurrentTask {
+  task_id: string;
+  title: string;
+  project: string;
+  stage: string | null;
+  iteration: number;
+  progress: number;
+  status: TaskStatus;
+  started_at: string;
+}
+
+export interface AgentStats {
+  executions: number;
+  completed: number;
+  failed: number;
+  tasks_completed: number;
+  success_rate: number | null;
+  avg_duration_ms: number | null;
+  tokens: number;
+  last_active_at: string | null;
+  daily: number[];
+}
+
+export interface AgentSummary {
+  id: string;
+  name: string;
+  display_name: string;
+  description: string | null;
+  enabled: boolean;
+  status: AgentStatus;
+  model: string | null;
+  model_profile: string | null;
+  uses_llm: boolean;
+  current_tasks: AgentCurrentTask[];
+  stats: AgentStats;
+}
+
+export interface AgentDetail extends AgentSummary {
+  configuration: {
+    max_iterations: number;
+    max_tokens: number | null;
+    timeout_seconds: number;
+    retry_limit: number;
+    allowed_tools: string[];
+    required_approval: boolean;
+    active_prompt_version: number | null;
+    model_profile_id: string | null;
+    settings: Record<string, unknown>;
+  };
+  recent_executions: {
+    id: string; task_id: string; task_title: string; project: string; stage: string | null; iteration: number;
+    status: string; model: string | null; tokens: number; duration_ms: number; error: string | null; started_at: string;
+  }[];
 }
 
 export interface Issue {
@@ -312,7 +405,19 @@ export interface DashboardSummary {
   pending_approvals: Approval[];
   recent_activity: TaskEvent[];
   project_activity: { project: string; total: number; completed: number; failed?: number; active?: number }[];
+  period: DashboardPeriod;
+  period_metrics: {
+    tasks_created: number;
+    tasks_completed: number;
+    avg_completion_seconds: number | null;
+    merge_requests: number;
+    trends: Record<"tasks_created" | "tasks_completed" | "avg_completion_seconds" | "merge_requests", number | null>;
+  };
+  series: { date: string; completed: number; previous: number }[];
+  agent_status: Record<AgentStatus, number>;
 }
+
+export type DashboardPeriod = "7d" | "30d" | "90d";
 
 export interface EffectivePolicy {
   workflow: Record<string, unknown> & { mandatory: string[]; max_coding_iterations: number; allowed_execution_modes: string[]; default_execution_mode?: string };

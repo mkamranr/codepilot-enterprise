@@ -1,7 +1,7 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Activity } from "lucide-react";
 import { useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { Page, PageHeader } from "@/components/layout/AppShell";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -24,9 +24,11 @@ const TYPES: Record<string, string> = {
 export function ActivityPage() {
   const [type, setType] = useState("");
   const [page, setPage] = useState(1);
+  const [params, setParams] = useSearchParams();
+  const agent = params.get("agent") ?? "";
   const { data, isLoading, error, refetch } = useQuery({
-    queryKey: ["activity", type, page],
-    queryFn: () => get<PageT<TaskEvent>>("/activity", { event_type: type, page, per_page: 50 }),
+    queryKey: ["activity", type, agent, page],
+    queryFn: () => get<PageT<TaskEvent>>("/activity", { event_type: type, agent, page, per_page: 50 }),
     placeholderData: keepPreviousData,
     refetchInterval: 15_000,
   });
@@ -38,6 +40,11 @@ export function ActivityPage() {
           <Select value={type} onChange={(e) => { setType(e.target.value); setPage(1); }} className="w-56" aria-label="Event type">
             {Object.entries(TYPES).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
           </Select>
+          {agent && (
+            <button onClick={() => { setParams({}); setPage(1); }} className="inline-flex items-center gap-1.5 rounded-md bg-primary-soft px-2.5 py-1 text-xs font-medium text-primary">
+              Agent: {agent.replace(/_/g, " ")} <span aria-hidden>×</span><span className="sr-only">Clear agent filter</span>
+            </button>
+          )}
           <span className="ml-auto text-xs text-muted-foreground">{data?.total ?? 0} events</span>
         </div>
         {error && <div className="p-4"><ErrorState error={error} retry={refetch} /></div>}

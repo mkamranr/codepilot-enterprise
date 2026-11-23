@@ -23,6 +23,7 @@ from app.database.models import (
 from app.database.session import get_db_session, get_session_factory
 from app.dependencies import CurrentUser, get_current_user, require_permission
 from app.modules.approvals.policy_engine import PolicyService, describe_policy_for_ui
+from app.modules.engineering_tasks.insights import dashboard_insights
 from app.modules.engineering_tasks.lifecycle import RUNNING, WAITING, TaskStatus
 from app.modules.engineering_tasks.service import TaskService
 from app.modules.gitlab.service import GitLabService
@@ -38,7 +39,8 @@ async def _usernames(db: AsyncSession, ids) -> dict:
 
 
 @router.get("/dashboard/summary")
-async def dashboard(current: CurrentUser = Depends(require_permission(P.TASKS_VIEW)),
+async def dashboard(period: str = Query("7d", pattern="^(7d|30d|90d)$"),
+                    current: CurrentUser = Depends(require_permission(P.TASKS_VIEW)),
                     db: AsyncSession = Depends(get_db_session)):
     visible = TaskService(db).visible_tasks_query(current).subquery()
     counts = dict((await db.execute(select(visible.c.status, func.count()).group_by(visible.c.status))).all())
@@ -96,6 +98,7 @@ async def dashboard(current: CurrentUser = Depends(require_permission(P.TASKS_VI
         "pending_approvals": [approval_out(a) for a in approvals],
         "recent_activity": [{**event_out(e), "task_title": titles.get(e.task_id)} for e in activity],
         "project_activity": sorted(projects.values(), key=lambda p: -p["total"])[:8],
+        **await dashboard_insights(db, current, period),
     }
 
 
