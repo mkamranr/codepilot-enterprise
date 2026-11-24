@@ -118,6 +118,74 @@ const repoSummary = { available: true, branch: "main", message: null, analysis: 
 } } };
 const deps = { branch: "main", commit_sha: "9f2c1ab77d0e4c55", path: "services/orders/pricing.py", imports: [{ module: "services.promotions", path: "services/promotions/__init__.py" }, { module: ".money", path: "services/orders/money.py" }], external: ["pydantic", "structlog"], imported_by: ["services/orders/api/routes.py", "services/orders/service.py", "tests/orders/test_pricing.py"] };
 
+
+const CAT = [
+  ["projects.view", "Projects", "View projects", "Browse GitLab projects the user can access.", false],
+  ["projects.manage", "Projects", "Manage projects", "Change project-level settings and overrides.", true],
+  ["tasks.create", "Tasks", "Create tasks", "Create and start engineering tasks; index repositories.", false],
+  ["tasks.view", "Tasks", "View tasks", "See tasks on projects the user can read in GitLab.", false],
+  ["tasks.cancel", "Tasks", "Cancel tasks", "Cancel running tasks they can see.", false],
+  ["tasks.execute_autonomous", "Tasks", "Autonomous execution", "Run tasks without human checkpoints where policy allows.", true],
+  ["tasks.approve_plan", "Approvals", "Approve plans", "Approve or reject implementation plans.", false],
+  ["tasks.approve_changes", "Approvals", "Approve changes", "Approve code changes, sensitive commands and high-risk changes.", false],
+  ["tasks.approve_mr", "Approvals", "Approve merge requests", "Approve creating the merge request.", false],
+  ["reviews.view", "Reviews", "View reviews", "See AI review results.", false],
+  ["settings.view", "Administration", "View settings", "Read administration settings (no secrets).", true],
+  ["settings.manage", "Administration", "Manage settings", "Change GitLab, AI, execution, policy and security settings.", true],
+  ["users.view", "Administration", "View users", "List users, roles and sessions.", true],
+  ["users.manage", "Administration", "Manage users and roles", "Change roles, disable accounts, end sessions, edit roles.", true],
+  ["audit.view", "Administration", "View audit log", "Read and export the audit log and security events.", true],
+].map(([name, group, label, description, sensitive]) => ({ name, group, label, description, sensitive }));
+const ALL = CAT.map((c) => c.name);
+const mkRole = (id, name, display_name, permissions, o = {}) => ({ id, name, display_name, description: null, permissions, is_system: true, user_count: 0, editable: true, deletable: false, read_only_reason: null, ...o });
+const rolesDoc = { permissions: ALL, catalogue: CAT, roles: [
+  mkRole("r0", "super_admin", "Super Admin", ALL, { user_count: 2, editable: false, read_only_reason: "The Super Admin role always has all permissions." }),
+  mkRole("r1", "admin", "Admin", ALL.filter((p) => p !== "tasks.execute_autonomous"), { user_count: 3 }),
+  mkRole("r2", "developer", "Developer", ["projects.view", "tasks.create", "tasks.view", "tasks.cancel", "tasks.approve_plan", "tasks.approve_changes", "tasks.approve_mr", "reviews.view"], { user_count: 41 }),
+  mkRole("r3", "reviewer", "Reviewer", ["projects.view", "tasks.view", "tasks.approve_plan", "tasks.approve_changes", "tasks.approve_mr", "reviews.view"], { user_count: 9 }),
+  mkRole("r4", "viewer", "Viewer", ["projects.view", "tasks.view", "reviews.view"], { user_count: 12 }),
+  mkRole("r5", "release_manager", "Release manager", ["projects.view", "tasks.view", "tasks.approve_mr", "reviews.view", "audit.view"], { is_system: false, deletable: true, user_count: 4, description: "Approves merge requests and reviews the audit trail." }),
+] };
+const au = (id, username, full_name, role, role_display_name, o = {}) => ({ id, username, full_name, email: `${username}@acme.com`, avatar_url: null, role, role_display_name, is_active: true, is_local: false, locked_until: null, active_sessions: 1, last_login_at: ago(30), created_at: ago(90000), ...o });
+const adminUsers = { items: [
+  au("u0", "admin", "Local Administrator", "super_admin", "Super Admin", { is_local: true, active_sessions: 0, last_login_at: ago(4000) }),
+  au("u7", "akim", "Alex Kim", "developer", "Developer", { active_sessions: 2, last_login_at: ago(12) }),
+  au("u8", "bnguyen", "Bao Nguyen", "reviewer", "Reviewer", { last_login_at: ago(180) }),
+  au("u9", "cmorales", "Carla Morales", "release_manager", "Release manager", { last_login_at: ago(1440) }),
+  au("u10", "dpatel", "Dev Patel", "developer", "Developer", { locked_until: ago(-12), is_local: true, active_sessions: 0, last_login_at: ago(2880) }),
+  au("u11", "esmith", "Emma Smith", "viewer", "Viewer", { is_active: false, active_sessions: 0, last_login_at: ago(30000) }),
+  au("u1", "sjohnson", "Sarah Johnson", "super_admin", "Super Admin", { active_sessions: 2, last_login_at: ago(2) }),
+], total: 7, page: 1, per_page: 25, next_page: null };
+const auditEv = (id, action, outcome, user, min, o = {}) => ({ id, action, outcome, user, created_at: ago(min), resource_type: "session", resource_id: null, ip_address: "10.20.4.17", metadata: {}, ...o });
+const auditRows = [
+  auditEv("a1", "auth.login", "success", "sjohnson", 2, { metadata: { gitlab_instance: "Acme GitLab", gitlab_username: "sjohnson" } }),
+  auditEv("a2", "security.permission_denied", "denied", "esmith", 9, { resource_type: "request", resource_id: "GET /api/v1/admin/users", ip_address: "10.20.9.81", metadata: { code: "permission_denied" } }),
+  auditEv("a3", "config.updated", "success", "sjohnson", 15, { resource_type: "security_policy", resource_id: "7c1e2a90", metadata: { network_access_policy: "approval" } }),
+  auditEv("a4", "auth.login_failed", "failure", null, 22, { ip_address: "203.0.113.9", metadata: { method: "local", username: "dpatel", failed_attempts: 5 } }),
+  auditEv("a5", "security.account_locked", "denied", "dpatel", 22, { resource_type: "user", ip_address: "203.0.113.9", metadata: { threshold: 5 } }),
+  auditEv("a6", "approval.approved", "success", "bnguyen", 40, { resource_type: "task_approval", metadata: { type: "implementation_plan" } }),
+  auditEv("a7", "gitlab.merge_request_created", "success", "akim", 55, { resource_type: "engineering_task", metadata: { mr_iid: 128 } }),
+  auditEv("a8", "user.updated", "success", "sjohnson", 70, { resource_type: "user", metadata: { username: "cmorales", role: { from: "developer", to: "release_manager" } } }),
+  auditEv("a9", "security.secret_detected", "denied", "akim", 95, { resource_type: "engineering_task", metadata: { findings: [{ file: "deploy/settings.py", line: 12, kind: "aws_access_key" }] } }),
+  auditEv("a10", "audit.exported", "success", "sjohnson", 140, { resource_type: "audit_log", metadata: { format: "csv", rows: 1820 } }),
+];
+const securityOverview = { window_hours: 24, counts: { failed_logins: 7, account_lockouts: 1, permission_denied: 3, csrf_failures: 0, rate_limited: 12, secrets_blocked: 1 }, active_sessions: 38,
+  locked_users: [{ id: "u10", username: "dpatel", locked_until: ago(-12) }],
+  privileged_users: [{ id: "u0", username: "admin", role: "Super Admin", is_local: true, last_login_at: ago(4000) }, { id: "u1", username: "sjohnson", role: "Super Admin", is_local: false, last_login_at: ago(2) }, { id: "u12", username: "tlee", role: "Admin", is_local: false, last_login_at: ago(600) }],
+  top_source_ips: [{ ip_address: "203.0.113.9", events: 6 }, { ip_address: "10.20.9.81", events: 3 }],
+  recent_events: auditRows.filter((a) => a.action.startsWith("security.") || a.action === "auth.login_failed"),
+  encryption: { primary_key_id: "4f9a1c22", secrets_on_retired_keys: 0 } };
+const sessionsMock = [
+  { id: "s1", ip_address: "10.20.4.17", user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36", method: "gitlab", created_at: ago(240), last_seen_at: ago(1), expires_at: ago(-480), current: false },
+  { id: "s2", ip_address: "10.20.7.3", user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) Firefox/132.0", method: "gitlab", created_at: ago(1500), last_seen_at: ago(700), expires_at: ago(-60), current: false },
+];
+const secPolicy = { allowed_project_ids: [], allowed_group_paths: ["acme"], protected_branch_patterns: ["main", "master", "develop", "release/*", "production"], secret_scanning_enabled: true,
+  sensitive_file_patterns: [".env", ".env.*", "*.pem", "*.key", "id_rsa*", "*credentials*"], max_file_size_kb: 512, max_repository_size_mb: 500, network_access_policy: "approval",
+  require_approval_dependency_changes: true, dependency_file_patterns: ["requirements*.txt", "pyproject.toml", "package.json", "package-lock.json", "go.mod"], require_approval_migrations: true,
+  migration_patterns: ["*/migrations/*", "*/alembic/versions/*", "*.sql"], require_approval_security_changes: true, security_path_patterns: ["*auth*", "*security*", "*permission*", "*crypto*"],
+  restrict_autonomous_execution: true, max_concurrent_tasks_per_user: 3 };
+const wfPolicy = { default_execution_mode: "supervised", allowed_execution_modes: ["assisted", "supervised", "autonomous"], require_plan_approval: true, require_code_approval: false, require_mr_approval: true, automatic_test_execution: true, branch_prefix: "ai-agent/", max_coding_iterations: 3, max_review_cycles: 2, max_token_budget: 2000000, mr_labels: ["ai-generated"], mandatory: ["require_mr_approval"], review_blocking_severity: "high" };
+
 export const routes = [
   [/^GET \/auth\/me$/, me],
   [/^GET \/notifications$/, { unread: 2, items: [{ id: "n1", type: "approval", title: "Plan awaiting your approval", body: "Fix API response format for orders", link: "/tasks/t3", read: false, created_at: ago(40) }] }],
@@ -159,5 +227,15 @@ export const routes = [
   [/^GET \/projects\/[^/]+\/dependencies$/, deps],
   [/^GET \/admin\/ai\/models$/, [{ id: "m1", provider_id: "pv1", provider_name: "vLLM", name: "Qwen coder", model_identifier: "qwen2.5-coder-32b", enabled: true }, { id: "m2", provider_id: "pv1", provider_name: "vLLM", name: "Code embeddings", model_identifier: "bge-m3", enabled: true }]],
   [/^GET \/admin\/indexing$/, { enabled: true, embedding_model_profile_id: "m2", embedding_batch_size: 32, chunk_max_lines: 120, chunk_overlap_lines: 10, max_files: 20000, exclude_patterns: ["docs/generated/"], auto_refresh_minutes: 30 }],
+  [/^GET \/admin\/users$/, adminUsers],
+  [/^GET \/admin\/users\/[^/]+\/sessions$/, sessionsMock],
+  [/^GET \/auth\/sessions$/, sessionsMock],
+  [/^GET \/admin\/roles$/, rolesDoc],
+  [/^GET \/admin\/audit-logs$/, { items: auditRows, total: 1820, page: 1, per_page: 50, next_page: 2 }],
+  [/^GET \/admin\/security\/overview$/, securityOverview],
+  [/^GET \/admin\/access-policy$/, { settings: { session_lifetime_hours: 12, idle_timeout_minutes: 60, max_sessions_per_user: 5, lockout_threshold: 5, lockout_minutes: 15 }, defaults: { session_lifetime_hours: 12, idle_timeout_minutes: 0, max_sessions_per_user: 0, lockout_threshold: 5, lockout_minutes: 15 } }],
+  [/^GET \/admin\/settings$/, { application_name: "CodePilot Enterprise", application_url: "https://codepilot.acme.com", organization_name: "Acme Corp", default_timezone: "UTC", default_language: "en", session_timeout_hours: 12, maximum_concurrent_tasks: 20, default_execution_mode: "supervised", maintenance_mode: false, registration_enabled: true, default_theme: "light" }],
+  [/^GET \/admin\/security-policies$/, { kind: "security", project_id: null, settings: secPolicy, effective: secPolicy, defaults: secPolicy }],
+  [/^GET \/admin\/workflow-policies$/, { kind: "workflow", project_id: null, settings: wfPolicy, effective: wfPolicy, defaults: wfPolicy }],
   [/^GET \/admin\/system-health$/, { status: "ok", required: [{ name: "database", status: "ok", latency_ms: 2.1 }, { name: "redis", status: "ok", latency_ms: 0.8 }], optional: [{ name: "qdrant", status: "ok", latency_ms: 3.2 }, { name: "llm:vLLM", status: "ok", latency_ms: 41 }], workers: { running_tasks: 4, stalled_tasks: 0, failed_tasks: 6 } }],
 ];

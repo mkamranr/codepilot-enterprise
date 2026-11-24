@@ -3,7 +3,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import INET, JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -41,6 +41,9 @@ class User(UUIDPk, Timestamps, Base):
     preferences: Mapped[dict] = mapped_column(JSONB, default=dict)
     # Only local accounts (the bootstrap administrator) have a password; GitLab users never do.
     password_hash: Mapped[str | None] = mapped_column(Text)
+    # Lockout after repeated failed password sign-ins (access policy).
+    failed_login_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     role: Mapped[Role] = relationship(lazy="joined")
 

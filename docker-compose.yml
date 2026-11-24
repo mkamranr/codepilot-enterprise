@@ -14,6 +14,8 @@ x-backend: &backend
   environment:
     DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-codepilot}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-codepilot}
     REDIS_URL: redis://redis:6379/0
+    # Shared rate-limit counters for all API processes.
+    RATE_LIMIT_STORAGE: redis://redis:6379/2
     QDRANT_URL: http://qdrant:6333
     REPOSITORY_DATA_DIR: /data/repositories
   restart: unless-stopped

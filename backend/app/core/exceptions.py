@@ -115,3 +115,10 @@ class ConfigurationError(ApplicationError):
     code = "configuration_error"
     status_code = 422
     message = "Configuration is missing or invalid."
+
+
+class RateLimitedError(ApplicationError):
+    code = "rate_limited"
+    status_code = 429
+    message = "Too many requests. Please slow down."
+    retryable = True

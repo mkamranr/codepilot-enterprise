@@ -112,7 +112,9 @@ The GitLab redirect URI is then `http://<server-ip-or-name>/api/v1/auth/gitlab/c
    ```
 4. Run `sudo systemctl reload caddy`.
 
-**Option 3: an existing load balancer or nginx.** Forward to `http://<server>:HTTP_PORT` and pass the `Host` and `X-Forwarded-Proto` headers. For the `/api/v1/.../stream` paths, disable buffering: in nginx, `proxy_buffering off; proxy_read_timeout 1h;`.
+**Option 3: an existing load balancer or nginx.** Forward to `http://<server>:HTTP_PORT` and pass the `Host`, `X-Forwarded-For` and `X-Forwarded-Proto` headers. For the `/api/v1/.../stream` paths, disable buffering: in nginx, `proxy_buffering off; proxy_read_timeout 1h;`.
+
+**Client addresses.** Sign-in rate limits, account lockout reports and the audit log use the client's address. The bundled nginx trusts `X-Forwarded-For` only from a proxy on the same host (Options 2 and 3 on the server itself). If your load balancer runs on another machine, add its address as another `set_real_ip_from` line at the top of `infrastructure/nginx/nginx.conf` and rebuild the web image; otherwise every user appears to come from the load balancer.
 
 ---
 
@@ -159,7 +161,24 @@ Turning the switch off hides the GitLab button and stops GitLab operations; only
 ### 6.3 Sign in with GitLab
 Sign out and click **Continue with GitLab**. If your username is in `BOOTSTRAP_ADMIN_USERNAMES`, you're Super Admin. Otherwise, sign in as the administrator again and grant your GitLab user a role in **Admin Settings → Users & Access**. The administrator form stays available behind **Sign in as administrator** on the login page.
 
-### 6.4 AI setup
+### 6.4 Security settings
+Review these once, then whenever your policies change. Every change is versioned and written to the audit log.
+- **Admin Settings → Configuration → Security & Policies:**
+  - **Sign-in & sessions:** session lifetime, idle timeout, maximum sessions per user, and lockout after failed password sign-ins.
+  - **Security policy:** secret scanning, protected branches, sensitive files, approvals for dependency, migration and security changes, sandbox network access (*Ask* means each networked run needs an approval), per-user task limit and allowed GitLab groups/projects.
+- **Admin Settings → Configuration → General:**
+  - **Allow new users:** turn it off to stop first-time GitLab users being created automatically.
+  - **Maintenance mode:** only administrators can start tasks.
+  - Organization-wide concurrent task limit.
+- **Users & Access:**
+  - Assign roles, disable accounts, unlock locked accounts and end sessions.
+  - **Roles & Permissions:** build custom roles from individual permissions. You can only grant permissions you hold yourself. Only a Super Admin can change a Super Admin, and the last Super Admin cannot be removed.
+- **Audit Logs:**
+  - Filter and export (CSV/JSON) the audit trail.
+  - **Security monitoring** shows failed sign-ins, lockouts, permission denials, rate-limited requests, commits blocked by secret scanning, privileged accounts and encryption-key status.
+- **Your account:** every user can see their signed-in browsers under the account menu → **Active sessions** and sign the others out.
+
+### 6.5 AI setup
 1. **Admin Settings → Integrations → AI Providers → Add provider:**
    - Type: OpenAI-compatible.
    - Base URL: e.g. `http://<vllm-host>:8000/v1`.
@@ -237,6 +256,14 @@ Keep a copy of `.env`, especially `ENCRYPTION_KEY`, with the backup. Repository 
 gunzip -c codepilot-YYYY-MM-DD.sql.gz | docker compose exec -T postgres psql -U codepilot codepilot
 ```
 
+**Rotate the encryption key**
+1. In `.env`, move the current `ENCRYPTION_KEY` value into `ENCRYPTION_KEYS_PREVIOUS` and set a new `ENCRYPTION_KEY`.
+2. Run `docker compose up -d`.
+3. Run `docker compose exec backend python -m app.manage rotate-secrets`. This re-encrypts every stored secret: GitLab OAuth secret, users' GitLab tokens and provider API keys.
+4. **Audit Logs → Security monitoring** should show *All stored secrets use the primary key*. Then remove the old key from `ENCRYPTION_KEYS_PREVIOUS` and run `docker compose up -d` again.
+
+**Metrics:** the backend serves Prometheus metrics at `http://backend:8000/metrics` on the internal network only (nginx doesn't proxy it). Security events are counted in `codepilot_security_events_total{event=...}`. Set `METRICS_TOKEN` to require a bearer token.
+
 **Stop:** `docker compose down`. Data volumes are kept; `docker compose down -v` deletes them.
 
 ---
@@ -248,14 +275,20 @@ gunzip -c codepilot-YYYY-MM-DD.sql.gz | docker compose exec -T postgres psql -U 
 | backend exits with `Refusing to start in production: ...` | Missing or short `SESSION_SECRET`/`ENCRYPTION_KEY`, or `COOKIE_SECURE=false` while `APP_ENV=production` (see 4.3) |
 | `docker compose build` fails downloading packages | Check the server's outbound internet, proxy and DNS. Behind a corporate proxy, configure Docker's proxy (`~/.docker/config.json` `proxies`) |
 | Login page says no administrator account exists | Set `ADMIN_PASSWORD` (12+ characters) in `.env` and run `docker compose up -d` again; the account is created at startup |
-| Forgot the administrator password | `docker compose exec backend python -m app.manage reset-admin-password` |
+| Forgot the administrator password | `docker compose exec backend python -m app.manage reset-admin-password` (also clears a lockout) |
+| *This account is temporarily locked* | Too many failed password sign-ins. Wait for the lockout to expire, unlock it in **Users & Access**, or run `reset-admin-password` |
+| *New accounts are not being accepted* at GitLab sign-in | **Allow new users** is off (Configuration → General). Turn it on, or list the user in `BOOTSTRAP_ADMIN_USERNAMES` |
+| Users are signed out sooner than expected | Session lifetime or idle timeout under Security & Policies → Sign-in & sessions |
+| `429 Too many requests` | Default per-session limit (`RATE_LIMIT_DEFAULT`) or a stricter endpoint limit. If every user hits the sign-in limit together, client addresses are not reaching the app; see *Client addresses* in 4.3 |
+| Task fails with `secret_detected` | Secret scanning found a credential in the changes before commit (finding and line are in the task timeline). Nothing was pushed. Remove it from the code and retry |
+| You cannot change a role or user (*privilege_escalation*) | You can only grant permissions you hold, and only Super Admins manage Super Admins. Ask a Super Admin |
 | GitLab says *The redirect URI included is not valid* | The redirect URI in GitLab must equal `${APP_URL}/api/v1/auth/gitlab/callback` exactly (scheme, host, port) |
 | Login succeeds but you return to the login page | Secure cookie over plain HTTP. Use HTTPS, or the HTTP trial settings in 4.3 |
 | `CERTIFICATE_VERIFY_FAILED` to GitLab or the LLM | Paste the CA certificate (PEM) in the GitLab instance or AI provider settings |
 | Timeline only updates after a page refresh | The front proxy is buffering SSE; see the options in 4.3 |
 | Testing stage fails: *image not found* | Run `make sandbox-images`, or build the image named in the execution profile |
 | Testing stage fails: *permission denied* in the workspace | `EXECUTION_DATA_HOST_DIR` isn't owned by `1000:1000` (4.1) |
-| Tests fail because packages can't be downloaded | Sandboxes have no network by design. Bake the dependencies into a derived sandbox image (6.4, step 6) |
+| Tests fail because packages can't be downloaded | Sandboxes have no network by design. Bake the dependencies into a derived sandbox image (6.5, step 6) |
 | Agent step fails with `LLMProviderError` | Run *Test connection* under Integrations. Check that the model id matches what the server serves and the context window is right |
 | Indexing shows "Semantic search off" | No embedding model is assigned (Admin Settings → Configuration → Repository Indexing), or the selected model doesn't serve `/v1/embeddings`. Keyword/symbol search still works |
 | Index run failed: "No connected GitLab account" | Index runs use the requesting user's GitLab token. The local administrator has none, so sign in with GitLab to index |

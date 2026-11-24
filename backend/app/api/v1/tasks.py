@@ -21,6 +21,7 @@ from app.api.schemas.tasks import (
 from app.core.events import TASK_CHANNEL
 from app.core.exceptions import NotFoundError
 from app.core.permissions import P
+from app.core.rate_limit import rate_limit
 from app.database.models import (
     AgentExecution,
     CodeChange,
@@ -50,7 +51,7 @@ async def _full(db: AsyncSession, task: EngineeringTask) -> dict:
     return task_out(task, creator=creator.username if creator else None, pending=pending, mr=mr)
 
 
-@router.post("", status_code=201)
+@router.post("", status_code=201, dependencies=[rate_limit("30/minute", "tasks.create")])
 async def create_task(body: TaskCreate, request: Request,
                       current: CurrentUser = Depends(require_permission(P.TASKS_CREATE)),
                       db: AsyncSession = Depends(get_db_session), dispatcher=Depends(get_dispatcher)):

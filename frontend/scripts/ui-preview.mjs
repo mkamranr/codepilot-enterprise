@@ -26,6 +26,13 @@ const SCREENS = [
   ["approvals", "/approvals"],
   ["code-intelligence", "/projects/42?tab=intelligence", async (page) => { await page.getByLabel("Search code").fill("where are discounts applied to orders?"); await page.getByRole("button", { name: "Search", exact: true }).click(); await page.getByText("services/orders/pricing.py:42-61").waitFor(); await page.getByRole("button", { name: "Dependencies" }).first().click(); await page.getByText("Imported by").waitFor(); }],
   ["admin-indexing", "/admin/configuration?tab=indexing"],
+  ["admin-users", "/admin/users"],
+  ["admin-roles", "/admin/users?tab=roles", async (page) => { await page.getByRole("button", { name: /Release manager/ }).click(); await page.getByRole("heading", { name: "Release manager" }).waitFor(); }],
+  ["admin-sessions-dialog", "/admin/users", async (page) => { await page.getByRole("button", { name: "Sessions of akim" }).click(); await page.getByRole("dialog").getByText("Firefox on macOS").waitFor(); }],
+  ["admin-audit", "/admin/audit"],
+  ["admin-security-monitoring", "/admin/audit?tab=security"],
+  ["admin-security-policy", "/admin/configuration?tab=security"],
+  ["admin-general", "/admin/configuration"],
   ["new-project", "/projects", async (page) => { await page.getByRole("button", { name: "New Project" }).click(); const d = page.getByRole("dialog"); await d.getByText("acme/recommendation").waitFor(); await d.getByText("acme/ecommerce").first().click(); }],
 ];
 

@@ -19,6 +19,13 @@ from app.modules.engineering_tasks.lifecycle import ACTIVE, RUNNING, WAITING, Ta
 from app.modules.gitlab.service import GitLabService
 
 
+async def general_settings(db: AsyncSession, org_id) -> dict:
+    from app.database.models import SystemSettings
+
+    row = (await db.execute(select(SystemSettings).where(SystemSettings.organization_id == org_id))
+           ).scalar_one_or_none()
+    return (row.settings or {}) if row else {}
+
 class TaskCreate(BaseModel):
     gitlab_project_id: int
     instance_id: uuid.UUID | None = None
@@ -122,13 +129,25 @@ class TaskService:
         if task.status != TaskStatus.DRAFT.value:
             raise ConflictError("Only draft tasks can be started.")
         if per_user_limit is None:
-            per_user_limit = (await PolicyService(self.db).security(current.org_id)).max_concurrent_tasks_per_user
-        active = (await self.db.execute(select(func.count()).select_from(EngineeringTask).where(
-            EngineeringTask.user_id == task.user_id, EngineeringTask.id != task.id,
-            EngineeringTask.status.in_([s.value for s in ACTIVE])))).scalar_one()
+            per_user_limit = (await PolicyService(self.db).security(
+                current.org_id, task.project_id)).max_concurrent_tasks_per_user
+        general = await general_settings(self.db, current.org_id)
+        if general.get("maintenance_mode") and not current.has(P.SETTINGS_MANAGE):
+            raise ConflictError("CodePilot is in maintenance mode; new tasks cannot be started right now.",
+                                code="maintenance_mode")
+        active_q = select(func.count()).select_from(EngineeringTask).where(
+            EngineeringTask.id != task.id, EngineeringTask.status.in_([s.value for s in ACTIVE]))
+        active = (await self.db.execute(active_q.where(EngineeringTask.user_id == task.user_id))).scalar_one()
         if active >= per_user_limit:
             raise ConflictError(f"You already have {active} active tasks (limit {per_user_limit}).",
                                 code="concurrency_limit")
+        org_limit = int(general.get("maximum_concurrent_tasks") or 0)
+        if org_limit:
+            org_active = (await self.db.execute(active_q.where(
+                EngineeringTask.organization_id == current.org_id))).scalar_one()
+            if org_active >= org_limit:
+                raise ConflictError(f"The organization already runs {org_active} tasks (limit {org_limit}). "
+                                    "Try again when one finishes.", code="concurrency_limit")
         await self.events.set_status(task, TaskStatus.QUEUED, message="Task queued for execution",
                                      actor_user_id=current.id)
         self._dispatch_after_commit(lambda: self.dispatcher.start(str(task.id)))

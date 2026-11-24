@@ -31,6 +31,16 @@ def _error(status: int, code: str, message: str, **extra) -> JSONResponse:
     return JSONResponse(status_code=status, content={"error": body})
 
 
+async def _security_event(request: Request, action: str, code: str, metadata: dict | None = None) -> None:
+    from app.modules.security.events import record_security_event
+
+    org_id, user_id = getattr(request.state, "actor", (None, None))
+    await record_security_event(action, org_id=org_id,
+                                user_id=user_id,
+                                ip=request.client.host if request.client else None, method=request.method,
+                                path=request.url.path, code=code, metadata=metadata)
+
+
 def create_app(*, dispatcher=None, redis=None, run_bootstrap: bool = True) -> FastAPI:
     settings = get_settings()
     configure_logging(settings.log_level, settings.log_json)
@@ -73,6 +83,9 @@ def create_app(*, dispatcher=None, redis=None, run_bootstrap: bool = True) -> Fa
     async def app_error_handler(request: Request, exc: ApplicationError):
         if exc.status_code >= 500:
             log.error("ApplicationError %s: %s", exc.code, exc.message, extra={"details": exc.details})
+        if exc.status_code == 403 or exc.code == "csrf_failed":
+            await _security_event(request, "security.csrf_failed" if exc.code == "csrf_failed"
+                                  else "security.permission_denied", exc.code)
         include = False
         body = exc.to_dict(include_details=include)
         body["request_id"] = request_id_var.get()
@@ -85,6 +98,7 @@ def create_app(*, dispatcher=None, redis=None, run_bootstrap: bool = True) -> Fa
 
     @app.exception_handler(RateLimitExceeded)
     async def rate_limit_handler(request: Request, exc: RateLimitExceeded):
+        await _security_event(request, "security.rate_limited", "rate_limited", {"limit": str(exc.detail)})
         return _error(429, "rate_limited", "Too many requests. Please slow down.")
 
     @app.exception_handler(Exception)

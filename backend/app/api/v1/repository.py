@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import ApplicationError, NotFoundError
 from app.core.permissions import P
+from app.core.rate_limit import rate_limit
 from app.database.models import EngineeringTask, Project, TaskArtifact
 from app.database.session import get_db_session, get_session_factory
 from app.dependencies import CurrentUser, client_ip, get_dispatcher, require_permission
@@ -63,8 +64,9 @@ class IndexRequest(BaseModel):
     full: bool = False
 
 
-@router.post("/{project_id}/index", status_code=202)
-async def start_index(project_id: uuid.UUID, body: IndexRequest, request: Request, current: CurrentUser = VIEW,
+@router.post("/{project_id}/index", status_code=202, dependencies=[rate_limit("10/minute", "repository.index")])
+async def start_index(project_id: uuid.UUID, body: IndexRequest, request: Request,
+                      current: CurrentUser = Depends(require_permission(P.PROJECTS_VIEW, P.TASKS_CREATE)),
                       db: AsyncSession = Depends(get_db_session), dispatcher=Depends(get_dispatcher)):
     project = await _project(db, current, project_id)
     run = await request_index(db, project=project, user=current.user, branch=_branch(project, body.branch),
@@ -108,7 +110,7 @@ class SearchRequest(BaseModel):
     kind: str | None = Field(None, max_length=30)
 
 
-@router.post("/{project_id}/search")
+@router.post("/{project_id}/search", dependencies=[rate_limit("120/minute", "repository.search")])
 async def search(project_id: uuid.UUID, body: SearchRequest, current: CurrentUser = VIEW,
                  db: AsyncSession = Depends(get_db_session)):
     project = await _project(db, current, project_id)

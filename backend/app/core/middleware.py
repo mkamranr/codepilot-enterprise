@@ -71,6 +71,11 @@ class CSRFMiddleware(BaseHTTPMiddleware):
             header = request.headers.get("x-csrf-token")
             cookie = request.cookies.get(settings.csrf_cookie_name)
             if not header or not constant_time_equals(header, cookie):
+                from app.modules.security.events import record_security_event
+
+                await record_security_event("security.csrf_failed", org_id=None, user_id=None,
+                                            ip=request.client.host if request.client else None,
+                                            method=request.method, path=request.url.path, code="csrf_failed")
                 return JSONResponse(
                     status_code=403,
                     content={"error": {"code": "csrf_failed", "message": "CSRF validation failed.",

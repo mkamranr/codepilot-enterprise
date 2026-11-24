@@ -1,12 +1,14 @@
 // Administration screens, grouped as in the design reference: Configuration, Integrations, Users & Access, Audit Logs.
-import { Bot, Boxes, Cpu, DatabaseZap, GitBranch, LayoutGrid, ScrollText, Server, Settings, Shield, ShieldCheck, Users } from "lucide-react";
+import { Activity, Bot, Boxes, Cpu, DatabaseZap, GitBranch, KeySquare, LayoutGrid, ScrollText, Server, Settings, Shield, ShieldCheck, Timer, Users } from "lucide-react";
 import type { ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
 import { Page } from "@/components/layout/AppShell";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { usePermissions } from "@/hooks/useAuth";
 import { AgentsTab, ModelsTab, ProvidersTab } from "./AdminAiPage";
-import { AuditTab, UsersTab } from "./AdminGovernancePage";
+import { AccessPolicyCard, RolesTab, UsersTab } from "./AccessPages";
+import { AuditTab, SecurityMonitoringTab } from "./AuditPages";
+import { GeneralSettingsCard } from "./GeneralSettingsCard";
 import { ExecutionTab, GitLabTab, HealthTab, PoliciesTab } from "./AdminPlatformPage";
 import { IndexingTab } from "./IndexingTab";
 
@@ -52,6 +54,7 @@ export function AdminConfigurationPage() {
           <TabsTrigger value="security"><ShieldCheck />Security & Policies</TabsTrigger>
         </TabsList>
         <TabsContent value="general" className="space-y-8">
+          <GeneralSettingsCard canManage={canManage} />
           <GitLabTab canManage={canManage} compact />
           <HealthTab canManage={canManage} />
         </TabsContent>
@@ -59,7 +62,10 @@ export function AdminConfigurationPage() {
         <TabsContent value="gitlab"><GitLabTab canManage={canManage} /></TabsContent>
         <TabsContent value="execution"><ExecutionTab canManage={canManage} /></TabsContent>
         <TabsContent value="indexing"><IndexingTab canManage={canManage} /></TabsContent>
-        <TabsContent value="security"><PoliciesTab canManage={canManage} /></TabsContent>
+        <TabsContent value="security" className="space-y-8">
+          <AccessPolicyCard canManage={canManage} />
+          <PoliciesTab canManage={canManage} />
+        </TabsContent>
       </UrlTabs>
       <Footnote />
     </Page>
@@ -88,10 +94,21 @@ export function AdminIntegrationsPage() {
 }
 
 export function AdminUsersPage() {
+  const { has } = usePermissions();
   return (
     <Page>
       <AdminHeader icon={<Users />} title="Users & Access" description="Roles control what users may do in CodePilot; GitLab permissions still apply to every repository action." />
-      <UsersTab />
+      <UrlTabs initial="users">
+        <TabsList>
+          <TabsTrigger value="users"><Users />Users</TabsTrigger>
+          <TabsTrigger value="roles"><KeySquare />Roles & Permissions</TabsTrigger>
+          {has("settings.view") && <TabsTrigger value="sessions"><Timer />Sign-in & Sessions</TabsTrigger>}
+        </TabsList>
+        <TabsContent value="users"><UsersTab /></TabsContent>
+        <TabsContent value="roles"><RolesTab /></TabsContent>
+        {has("settings.view") && <TabsContent value="sessions"><AccessPolicyCard canManage={has("settings.manage")} /></TabsContent>}
+      </UrlTabs>
+      <Footnote />
     </Page>
   );
 }
@@ -100,7 +117,14 @@ export function AdminAuditPage() {
   return (
     <Page>
       <AdminHeader icon={<ScrollText />} title="Audit Logs" description="Every sign-in, approval, GitLab write and configuration change, with outcome and source address." />
-      <AuditTab />
+      <UrlTabs initial="log">
+        <TabsList>
+          <TabsTrigger value="log"><ScrollText />Audit log</TabsTrigger>
+          <TabsTrigger value="security"><Activity />Security monitoring</TabsTrigger>
+        </TabsList>
+        <TabsContent value="log"><AuditTab /></TabsContent>
+        <TabsContent value="security"><SecurityMonitoringTab /></TabsContent>
+      </UrlTabs>
     </Page>
   );
 }

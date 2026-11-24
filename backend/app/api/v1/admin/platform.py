@@ -5,23 +5,21 @@ import uuid
 from datetime import UTC, datetime
 
 import httpx
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field, HttpUrl
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.schemas.common import OkResponse, Page
+from app.api.schemas.common import OkResponse
 from app.core.encryption import get_cipher
-from app.core.exceptions import AuthorizationError, NotFoundError, ValidationError
-from app.core.permissions import ALL_PERMISSIONS, P
+from app.core.exceptions import NotFoundError, ValidationError
+from app.core.permissions import P
 from app.database.models import (
-    AuditLog,
     ConfigVersion,
     EngineeringTask,
     ExecutionProfile,
     GitLabInstance,
     ModelProfile,
-    Role,
     SystemSettings,
     User,
 )
@@ -30,7 +28,6 @@ from app.dependencies import CurrentUser, client_ip, require_permission
 from app.modules.administration.configuration_service import record_config_change, snapshot
 from app.modules.administration.health_service import check_health
 from app.modules.approvals.policy_engine import POLICY_MODELS, PolicyService
-from app.modules.authentication.session_service import SessionService
 from app.modules.engineering_tasks.lifecycle import RUNNING
 from app.modules.execution.command_validator import validate_template
 from app.modules.gitlab.http import build_http_client
@@ -53,7 +50,7 @@ class GeneralSettings(BaseModel):
     default_timezone: str = "UTC"
     default_language: str = "en"
     session_timeout_hours: int = Field(12, ge=1, le=720)
-    maximum_concurrent_tasks: int = Field(5, ge=1, le=500)
+    maximum_concurrent_tasks: int = Field(20, ge=1, le=1000)
     default_execution_mode: str = Field("supervised", pattern="^(assisted|supervised|autonomous)$")
     maintenance_mode: bool = False
     registration_enabled: bool = True
@@ -70,21 +67,38 @@ async def _settings_row(db, org_id) -> SystemSettings:
     return row
 
 
+async def _general(db, org_id) -> dict:
+    row = await _settings_row(db, org_id)
+    data = GeneralSettings.model_validate(row.settings or {}).model_dump()
+    # One value for "default execution mode": the organization workflow policy (spec §13.2 / §13.8).
+    data["default_execution_mode"] = (await PolicyService(db).workflow(org_id)).default_execution_mode.value
+    return data
+
+
 @router.get("/settings")
 async def get_settings_(current: CurrentUser = VIEW, db: AsyncSession = Depends(get_db_session)):
-    row = await _settings_row(db, current.org_id)
-    return GeneralSettings.model_validate(row.settings or {}).model_dump()
+    return await _general(db, current.org_id)
 
 
 @router.put("/settings")
 async def put_settings(body: GeneralSettings, request: Request, current: CurrentUser = MANAGE,
                        db: AsyncSession = Depends(get_db_session)):
     row = await _settings_row(db, current.org_id)
-    row.settings = body.model_dump()
+    # Merge: the same row also stores the access policy and indexing settings.
+    row.settings = {**(row.settings or {}), **body.model_dump()}
     row.version += 1
+    svc = PolicyService(db)
+    if (await svc.workflow(current.org_id)).default_execution_mode.value != body.default_execution_mode:
+        wf = await svc.get_raw(current.org_id, "workflow", None)
+        policy = await svc.save(current.org_id, "workflow",
+                                {**wf, "default_execution_mode": body.default_execution_mode},
+                                project_id=None, user_id=current.id)
+        await record_config_change(db, org_id=current.org_id, user_id=current.id, resource_type="workflow_policy",
+                                   resource_id=policy.id, action="updated", data=policy.settings,
+                                   ip=client_ip(request))
     await record_config_change(db, org_id=current.org_id, user_id=current.id, resource_type="system_settings",
-                               resource_id=row.id, action="updated", data=row.settings, ip=client_ip(request))
-    return row.settings
+                               resource_id=row.id, action="updated", data=body.model_dump(), ip=client_ip(request))
+    return await _general(db, current.org_id)
 
 
 # ------------------------------------------------------------------ GitLab
@@ -334,117 +348,7 @@ async def put_security_policy(settings: dict, request: Request, project_id: uuid
     return await _put_policy("security", settings, project_id, request, current, db)
 
 
-# ------------------------------------------------------------------ users & roles
-@router.get("/users")
-async def list_users(search: str | None = None, page: int = Query(1, ge=1), per_page: int = Query(50, le=200),
-                     current: CurrentUser = Depends(require_permission(P.USERS_VIEW)),
-                     db: AsyncSession = Depends(get_db_session)):
-    q = select(User).where(User.organization_id == current.org_id)
-    if search:
-        q = q.where(User.username.ilike(f"%{search}%") | User.full_name.ilike(f"%{search}%"))
-    total = (await db.execute(select(func.count()).select_from(q.subquery()))).scalar_one()
-    rows = (await db.execute(q.order_by(User.username).offset((page - 1) * per_page).limit(per_page))).scalars()
-    return Page(items=[{"id": str(u.id), "username": u.username, "full_name": u.full_name, "email": u.email,
-                        "avatar_url": u.avatar_url, "role": u.role.name, "role_display_name": u.role.display_name,
-                        "is_active": u.is_active,
-                        "last_login_at": u.last_login_at.isoformat() if u.last_login_at else None} for u in rows],
-                total=total, page=page, per_page=per_page)
-
-
-class UserUpdate(BaseModel):
-    role: str | None = None
-    is_active: bool | None = None
-
-
-@router.put("/users/{uid}")
-async def update_user(uid: uuid.UUID, body: UserUpdate, request: Request,
-                      current: CurrentUser = Depends(require_permission(P.USERS_MANAGE)),
-                      db: AsyncSession = Depends(get_db_session)):
-    u = await db.get(User, uid)
-    if u is None or u.organization_id != current.org_id:
-        raise NotFoundError("User not found.")
-    if u.id == current.id and (body.is_active is False or (body.role and body.role != u.role.name)):
-        raise ValidationError("You cannot change your own role or disable your own account.")
-    changes = {}
-    if body.role:
-        role = (await db.execute(select(Role).where(Role.organization_id == current.org_id,
-                                                    Role.name == body.role))).scalar_one_or_none()
-        if role is None:
-            raise ValidationError("Unknown role.")
-        if role.name == "super_admin" and current.user.role.name != "super_admin":
-            raise AuthorizationError("Only a Super Admin can grant Super Admin.")
-        changes["role"] = {"from": u.role.name, "to": role.name}
-        u.role_id = role.id
-    if body.is_active is not None and body.is_active != u.is_active:
-        changes["is_active"] = body.is_active
-        u.is_active = body.is_active
-        if not body.is_active:
-            await SessionService(db).revoke_all_for_user(u.id)
-    from app.modules.audit.service import record_audit
-
-    await record_audit(db, action="user.updated", org_id=current.org_id, user_id=current.id, resource_type="user",
-                       resource_id=u.id, metadata=changes, ip_address=client_ip(request))
-    await db.flush()
-    await db.refresh(u, attribute_names=["role"])
-    return {"id": str(u.id), "role": u.role.name, "is_active": u.is_active}
-
-
-@router.get("/roles")
-async def list_roles(current: CurrentUser = Depends(require_permission(P.USERS_VIEW)),
-                     db: AsyncSession = Depends(get_db_session)):
-    rows = (await db.execute(select(Role).where(Role.organization_id == current.org_id))).scalars()
-    return {"permissions": ALL_PERMISSIONS,
-            "roles": [{"id": str(r.id), "name": r.name, "display_name": r.display_name,
-                       "permissions": r.permissions, "editable": r.name != "super_admin"} for r in rows]}
-
-
-class RoleUpdate(BaseModel):
-    permissions: list[str]
-
-
-@router.put("/roles/{rid}")
-async def update_role(rid: uuid.UUID, body: RoleUpdate, request: Request,
-                      current: CurrentUser = Depends(require_permission(P.USERS_MANAGE)),
-                      db: AsyncSession = Depends(get_db_session)):
-    r = await db.get(Role, rid)
-    if r is None or r.organization_id != current.org_id:
-        raise NotFoundError("Role not found.")
-    if r.name == "super_admin":
-        raise ValidationError("The Super Admin role always has all permissions.")
-    unknown = set(body.permissions) - set(ALL_PERMISSIONS)
-    if unknown:
-        raise ValidationError(f"Unknown permissions: {sorted(unknown)}")
-    r.permissions = sorted(set(body.permissions))
-    await record_config_change(db, org_id=current.org_id, user_id=current.id, resource_type="role",
-                               resource_id=r.id, action="updated", data={"name": r.name, "permissions": r.permissions},
-                               ip=client_ip(request))
-    return {"id": str(r.id), "permissions": r.permissions}
-
-
-# ------------------------------------------------------------------ audit, history, health
-@router.get("/audit-logs")
-async def audit_logs(action: str | None = None, user_id: uuid.UUID | None = None, resource_type: str | None = None,
-                     page: int = Query(1, ge=1), per_page: int = Query(50, le=200),
-                     current: CurrentUser = Depends(require_permission(P.AUDIT_VIEW)),
-                     db: AsyncSession = Depends(get_db_session)):
-    q = select(AuditLog, User.username).outerjoin(User, User.id == AuditLog.user_id).where(
-        AuditLog.organization_id == current.org_id)
-    if action:
-        q = q.where(AuditLog.action.ilike(f"{action}%"))
-    if user_id:
-        q = q.where(AuditLog.user_id == user_id)
-    if resource_type:
-        q = q.where(AuditLog.resource_type == resource_type)
-    total = (await db.execute(select(func.count()).select_from(q.subquery()))).scalar_one()
-    rows = (await db.execute(q.order_by(AuditLog.created_at.desc()).offset((page - 1) * per_page)
-                             .limit(per_page))).all()
-    return Page(items=[{"id": str(a.id), "action": a.action, "user": u, "resource_type": a.resource_type,
-                        "resource_id": a.resource_id, "outcome": a.outcome, "metadata": a.metadata_,
-                        "ip_address": str(a.ip_address) if a.ip_address else None,
-                        "created_at": a.created_at.isoformat()} for a, u in rows],
-                total=total, page=page, per_page=per_page)
-
-
+# ------------------------------------------------------------------ history, health
 @router.get("/config-versions")
 async def config_versions(resource_type: str | None = None, resource_id: uuid.UUID | None = None,
                           current: CurrentUser = VIEW, db: AsyncSession = Depends(get_db_session)):
@@ -480,7 +384,11 @@ async def system_health(request: Request, current: CurrentUser = Depends(require
 
 
 @router.post("/maintenance/recover-stalled", response_model=OkResponse)
-async def recover_stalled(current: CurrentUser = MANAGE):
+async def recover_stalled(request: Request, current: CurrentUser = MANAGE, db: AsyncSession = Depends(get_db_session)):
+    from app.modules.audit.service import record_audit
+
+    await record_audit(db, action="maintenance.recover_stalled", org_id=current.org_id, user_id=current.id,
+                       resource_type="system", ip_address=client_ip(request))
     from app.workers.celery_app import celery_app
     from app.workers.dispatcher import CeleryDispatcher  # noqa: F401
 

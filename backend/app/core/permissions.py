@@ -26,6 +26,33 @@ class P(StrEnum):
 
 ALL_PERMISSIONS = [p.value for p in P]
 
+# Catalogue shown in the role editor: (group, label, description, sensitive). "Sensitive" permissions grant
+# administrative power or bypass a human checkpoint and are highlighted in the UI.
+PERMISSION_INFO: dict[str, tuple[str, str, str, bool]] = {
+    P.PROJECTS_VIEW: ("Projects", "View projects", "Browse GitLab projects the user can access.", False),
+    P.PROJECTS_MANAGE: ("Projects", "Manage projects", "Change project-level settings and overrides.", True),
+    P.TASKS_CREATE: ("Tasks", "Create tasks", "Create and start engineering tasks; index repositories.", False),
+    P.TASKS_VIEW: ("Tasks", "View tasks", "See tasks on projects the user can read in GitLab.", False),
+    P.TASKS_VIEW_ALL: ("Tasks", "View all tasks", "Reserved for organization-wide task reporting.", False),
+    P.TASKS_CANCEL: ("Tasks", "Cancel tasks", "Cancel running tasks they can see.", False),
+    P.TASKS_APPROVE_PLAN: ("Approvals", "Approve plans", "Approve or reject implementation plans.", False),
+    P.TASKS_APPROVE_CHANGES: ("Approvals", "Approve changes",
+                              "Approve code changes, sensitive commands and high-risk changes.", False),
+    P.TASKS_APPROVE_MR: ("Approvals", "Approve merge requests", "Approve creating the merge request.", False),
+    P.TASKS_EXECUTE_AUTONOMOUS: ("Tasks", "Autonomous execution",
+                                 "Run tasks without human checkpoints where policy allows.", True),
+    P.REVIEWS_VIEW: ("Reviews", "View reviews", "See AI review results.", False),
+    P.REVIEWS_MANAGE: ("Reviews", "Manage reviews", "Dismiss or re-run review findings.", False),
+    P.SETTINGS_VIEW: ("Administration", "View settings", "Read administration settings (no secrets).", True),
+    P.SETTINGS_MANAGE: ("Administration", "Manage settings",
+                        "Change GitLab, AI, execution, policy and security settings.", True),
+    P.USERS_VIEW: ("Administration", "View users", "List users, roles and sessions.", True),
+    P.USERS_MANAGE: ("Administration", "Manage users and roles",
+                     "Change roles, disable accounts, end sessions, edit roles.", True),
+    P.AUDIT_VIEW: ("Administration", "View audit log", "Read and export the audit log and security events.", True),
+    P.SYSTEM_HEALTH_VIEW: ("Administration", "View system health", "See dependency and worker health.", False),
+}
+
 _DEVELOPER = [
     P.PROJECTS_VIEW,
     P.TASKS_CREATE,

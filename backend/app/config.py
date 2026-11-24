@@ -68,6 +68,12 @@ class Settings(BaseSettings):
     # GitLab usernames that become Super Admin at first login. If empty, the first user becomes Super Admin.
     bootstrap_admin_usernames: str = ""
 
+    # Default request limit per session (or client address) on every /api route; stricter limits apply to
+    # sign-in, task creation, search and indexing. Use "0" to disable the default limit.
+    rate_limit_default: str = "600/minute"
+    # Bearer token required by /metrics when set (Prometheus scrape config: authorization.credentials).
+    metrics_token: str = ""
+
     celery_always_eager: bool = False
     sandbox_result_timeout_seconds: int = 3600
 

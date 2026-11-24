@@ -1,4 +1,8 @@
-"""Application sessions: opaque random tokens in HttpOnly cookies, stored as keyed hashes."""
+"""Application sessions: opaque random tokens in HttpOnly cookies, stored as keyed hashes.
+
+Lifetime is governed by the organization's access policy (Administration → Security): an absolute lifetime
+from sign-in, an optional idle timeout and an optional cap on concurrent sessions per user.
+"""
 
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -6,10 +10,10 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import get_settings
 from app.core.exceptions import AuthenticationError, NotFoundError
 from app.core.security import constant_time_equals, generate_token, hash_token
 from app.database.models import User, UserSession
+from app.modules.security.access_policy import AccessPolicy, get_access_policy
 
 
 class SessionService:
@@ -17,9 +21,14 @@ class SessionService:
         self.db = db
 
     async def create(self, user: User, *, gitlab_account_id: uuid.UUID | None, ip: str | None,
-                     user_agent: str | None) -> tuple[str, str, UserSession]:
+                     user_agent: str | None, policy: AccessPolicy | None = None) -> tuple[str, str, UserSession]:
+        policy = policy or await get_access_policy(self.db, user.organization_id)
         token, csrf = generate_token(32), generate_token(24)
         now = datetime.now(UTC)
+        if policy.max_sessions_per_user:
+            active = await self.list_active(user.id)
+            for old in active[policy.max_sessions_per_user - 1:]:  # newest first: keep room for this one
+                old.revoked_at = now
         sess = UserSession(
             user_id=user.id,
             token_hash=hash_token(token),
@@ -29,7 +38,7 @@ class SessionService:
             user_agent=(user_agent or "")[:500],
             created_at=now,
             last_seen_at=now,
-            expires_at=now + timedelta(hours=get_settings().session_ttl_hours),
+            expires_at=now + timedelta(hours=policy.session_lifetime_hours),
         )
         self.db.add(sess)
         await self.db.flush()
@@ -47,10 +56,18 @@ class SessionService:
         user = await self.db.get(User, sess.user_id)
         if user is None or not user.is_active:
             raise AuthenticationError("Account is disabled.", code="account_disabled")
+        policy = await get_access_policy(self.db, user.organization_id)
+        # A shortened lifetime applies to existing sessions too.
+        if sess.created_at + timedelta(hours=policy.session_lifetime_hours) <= now:
+            sess.revoked_at = now
+            await self.db.commit()
+            raise AuthenticationError("Your session has expired. Please sign in again.", code="session_expired")
+        if policy.idle_timeout_minutes and now - sess.last_seen_at > timedelta(minutes=policy.idle_timeout_minutes):
+            sess.revoked_at = now
+            await self.db.commit()
+            raise AuthenticationError("You were signed out after a period of inactivity.", code="session_idle")
         if (now - sess.last_seen_at).total_seconds() > 60:
             sess.last_seen_at = now
-            # sliding expiration, capped by TTL from last activity
-            sess.expires_at = max(sess.expires_at, now + timedelta(hours=get_settings().session_ttl_hours))
         return sess, user
 
     async def revoke(self, session_id: uuid.UUID, *, user_id: uuid.UUID) -> None:
@@ -59,18 +76,19 @@ class SessionService:
             raise NotFoundError("Session not found.")
         sess.revoked_at = datetime.now(UTC)
 
-    async def revoke_all_for_user(self, user_id: uuid.UUID) -> None:
-        await self.db.execute(
-            update(UserSession)
-            .where(UserSession.user_id == user_id, UserSession.revoked_at.is_(None))
-            .values(revoked_at=datetime.now(UTC))
-        )
+    async def revoke_all_for_user(self, user_id: uuid.UUID, *, except_id: uuid.UUID | None = None) -> int:
+        q = update(UserSession).where(UserSession.user_id == user_id, UserSession.revoked_at.is_(None),
+                                      UserSession.expires_at > datetime.now(UTC))
+        if except_id is not None:
+            q = q.where(UserSession.id != except_id)
+        result = await self.db.execute(q.values(revoked_at=datetime.now(UTC)))
+        return result.rowcount or 0
 
     async def list_active(self, user_id: uuid.UUID) -> list[UserSession]:
         now = datetime.now(UTC)
         rows = await self.db.execute(
             select(UserSession)
             .where(UserSession.user_id == user_id, UserSession.revoked_at.is_(None), UserSession.expires_at > now)
-            .order_by(UserSession.last_seen_at.desc())
+            .order_by(UserSession.last_seen_at.desc(), UserSession.created_at.desc())
         )
         return list(rows.scalars())

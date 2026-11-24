@@ -2,6 +2,9 @@ import { useMutation, useQueryClient, type QueryKey } from "@tanstack/react-quer
 import { CheckCircle2, XCircle } from "lucide-react";
 import type { ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent } from "@/components/ui/dialog";
+import { ErrorState } from "@/components/ui/feedback";
 import { cn } from "@/lib/utils";
 
 /** Mutation that refreshes the given queries on success. */
@@ -74,4 +77,24 @@ export function tryParse(text: string): { ok: true; value: unknown } | { ok: fal
   } catch (e) {
     return { ok: false, error: (e as Error).message };
   }
+}
+
+/** Small confirmation dialog for consequential admin actions (disable account, end sessions, delete role). */
+export function ConfirmDialog({ open, onOpenChange, title, description, confirmLabel, tone = "danger", loading, error, onConfirm }: {
+  open: boolean; onOpenChange: (o: boolean) => void; title: string; description: ReactNode; confirmLabel: string;
+  tone?: "danger" | "primary"; loading?: boolean; error?: unknown; onConfirm: () => void;
+}) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent title={title} footer={<>
+        <Button onClick={() => onOpenChange(false)}>Cancel</Button>
+        <Button variant={tone} loading={loading} onClick={onConfirm}>{confirmLabel}</Button>
+      </>}>
+        <div className="space-y-3 text-sm">
+          {error ? <ErrorState error={error} /> : null}
+          <div className="text-muted-foreground">{description}</div>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
 }

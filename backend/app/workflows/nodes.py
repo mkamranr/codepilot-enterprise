@@ -27,7 +27,7 @@ from app.agents.testing_agent.agent import TestingAgent
 from app.config import get_settings
 from app.core.exceptions import ApplicationError, AuthorizationError, ValidationError, WorkflowError
 from app.core.permissions import GITLAB_DEVELOPER
-from app.core.redaction import redact_text
+from app.core.secret_scanner import scan_added_lines, scan_text
 from app.database.models import (
     CodeChange,
     CodeReview,
@@ -431,8 +431,14 @@ class WorkflowNodes:
                         if n != 1:
                             raise ValidationError(f"search text found {n} times (must be exactly once)")
                         new = new.replace(e.search, e.replace, 1)
-                if sec.secret_scanning_enabled and redact_text(new) != new:
-                    raise ValidationError("content appears to contain a secret or credential; change rejected")
+                if sec.secret_scanning_enabled:
+                    before = set((ws.read(path) or "").splitlines()) if change.action != "create" else set()
+                    added = [ln for ln in new.splitlines() if ln not in before]
+                    found = scan_text("\n".join(added))
+                    if found:
+                        kinds = ", ".join(sorted({f.kind for f in found}))
+                        raise ValidationError(f"content appears to contain a secret or credential ({kinds}); "
+                                              "change rejected - read secrets from configuration instead")
                 ws.write(path, new)
                 applied.append(path)
                 explanations[path] = change.explanation
@@ -528,6 +534,10 @@ class WorkflowNodes:
                            package_install_policy=chosen.package_install_policy, network_enabled=network)
             item = {"kind": c.get("kind", "test"), "command": dec.command, "argv": dec.argv, "reason": dec.reason}
             pre_approved = dec.command in (state.get("approved_commands") or [])
+            if dec.status == "allowed" and network and sec.network_access_policy == "approval":
+                # Security policy: sandbox runs with network access need a human decision.
+                dec.status = "approval"
+                item["reason"] = "runs with network access (security policy requires approval)"
             if dec.status == "allowed" or (dec.status == "approval" and pre_approved):
                 planned.append(item)
             elif dec.status == "approval":
@@ -698,6 +708,28 @@ class WorkflowNodes:
                     "extra_iterations": (state.get("extra_iterations") or 0) + 1}
         return {"route": "rejected", "outcome": "Merge request creation was rejected"}
 
+    async def _secret_gate(self, state, changes, texts: dict[str, str]) -> None:
+        """Last check before anything leaves the sandbox: added diff lines, commit message and MR text."""
+        findings = []
+        for ch in changes:
+            findings += [{"file": ch.path, **f.as_dict()} for f in scan_added_lines(ch.diff)]
+        for label, text in texts.items():
+            findings += [{"file": f"<{label}>", **f.as_dict()} for f in scan_text(text)]
+        if not findings:
+            return
+        async with self._task(state, check_cancel=False) as (db, task, ev):
+            from app.modules.audit.service import record_audit
+
+            await ev.emit(task, "security.secret_detected",
+                          f"Secret scanning blocked the commit: {len(findings)} finding(s)", level="error",
+                          stage=Stage.MERGE_REQUEST.value, data={"findings": findings[:20]})
+            await record_audit(db, action="security.secret_detected", org_id=task.organization_id,
+                               user_id=task.user_id, resource_type="engineering_task", resource_id=task.id,
+                               outcome="denied", metadata={"findings": findings[:20]})
+        raise AuthorizationError("Secret scanning found credentials in the changes; nothing was committed. "
+                                 + "; ".join(f"{f['file']}:{f['line']} ({f['kind']})" for f in findings[:5]),
+                                 code="secret_detected")
+
     async def create_mr(self, state: EngineeringTaskState) -> dict:
         await self._begin(state, Stage.MERGE_REQUEST, TaskStatus.CREATING_MR, "gitlab_agent")
         ws = await self._workspace(state)
@@ -718,6 +750,12 @@ class WorkflowNodes:
                     raise AuthorizationError(f"Refusing to commit to protected branch '{branch}'.",
                                              code="protected_branch")
 
+            description = gitlab_agent.mr_description(state, task_url=f"{app_url}/tasks/{state['task_id']}",
+                                                      changes=all_changes,
+                                                      close_issue=settings.get("mr_close_issue", False))
+            if sec.secret_scanning_enabled:
+                await self._secret_gate(state, pending_changes, {"merge request description": description})
+
             sha = state.get("commit_sha")
             if pending_changes:
                 kind = "fix" if state["task_type"] == "bug_fix" else "feat"
@@ -727,9 +765,6 @@ class WorkflowNodes:
                     message=f"{kind}: {state['task_title'][:72]}{issue_ref}",
                     marker=f"CodePilot-Task: {state['task_id']}\nCodePilot-Revision: {revision}", protected_check=guard)
             ws.mark_committed()
-            description = gitlab_agent.mr_description(state, task_url=f"{app_url}/tasks/{state['task_id']}",
-                                                      changes=all_changes,
-                                                      close_issue=settings.get("mr_close_issue", False))
             prefix = "Fix" if state["task_type"] == "bug_fix" else "Draft"
             mr = await gitlab_agent.create_or_update_mr(
                 gl, state["gitlab_project_id"], source=state["working_branch"], target=state["base_branch"],

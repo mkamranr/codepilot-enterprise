@@ -8,7 +8,8 @@ general_settings:
   default_timezone: UTC
   default_language: en
   session_timeout_hours: 12
-  maximum_concurrent_tasks: 5
+  maximum_concurrent_tasks: 20
+  registration_enabled: true
   default_theme: light
   maintenance_mode: false
 

@@ -1,4 +1,5 @@
 import uuid
+from datetime import UTC, datetime
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Request
@@ -96,6 +97,8 @@ def _cookie_kwargs() -> dict:
 def _set_session_cookies(resp, result: LoginResult) -> None:
     settings = get_settings()
     max_age = settings.session_ttl_hours * 3600
+    if result.expires_at is not None:
+        max_age = max(60, int((result.expires_at - datetime.now(UTC)).total_seconds()))
     resp.set_cookie(settings.session_cookie_name, result.session_token, max_age=max_age, httponly=True, path="/",
                     **_cookie_kwargs())
     # Readable by the SPA, echoed back in X-CSRF-Token (double submit).
@@ -169,7 +172,8 @@ async def gitlab_callback(request: Request, code: str | None = None, state: str 
             ip=client_ip(request), user_agent=request.headers.get("user-agent"),
         )
     except ApplicationError as exc:
-        await db.commit()  # persist consumed state even on failure
+        await _audit_oauth_failure(db, exc, client_ip(request))
+        await db.commit()  # persist consumed state (and the audit record) even on failure
         resp = RedirectResponse(fail_url + quote(exc.code), status_code=302)
         resp.delete_cookie(STATE_COOKIE, path="/api/v1/auth/gitlab")
         return resp
@@ -177,6 +181,17 @@ async def gitlab_callback(request: Request, code: str | None = None, state: str 
     _set_session_cookies(resp, result)
     resp.delete_cookie(STATE_COOKIE, path="/api/v1/auth/gitlab")
     return resp
+
+
+async def _audit_oauth_failure(db: AsyncSession, exc: ApplicationError, ip: str | None) -> None:
+    from app.modules.audit.service import record_audit
+    from app.modules.security.events import count_security_event
+
+    count_security_event("auth.login_failed")
+    org_id = (await db.execute(select(Organization.id).where(Organization.slug == "default"))).scalar()
+    await record_audit(db, action="auth.login_failed", org_id=org_id, resource_type="session", ip_address=ip,
+                       outcome="denied" if exc.code in {"account_disabled", "registration_closed"} else "failure",
+                       metadata={"method": "gitlab", "reason": exc.code})
 
 
 @router.post("/logout", response_model=OkResponse)
@@ -238,3 +253,15 @@ async def revoke_session(session_id: uuid.UUID, request: Request, current: Curre
     await AuthService(db).logout(session_id, current.user, client_ip(request))
     return OkResponse()
 
+
+
+@router.post("/sessions/revoke-others")
+async def revoke_other_sessions(request: Request, current: CurrentUser = Depends(get_current_user),
+                                db: AsyncSession = Depends(get_db_session)):
+    from app.modules.audit.service import record_audit
+
+    count = await SessionService(db).revoke_all_for_user(current.id, except_id=current.session.id)
+    await record_audit(db, action="auth.sessions_revoked", org_id=current.org_id, user_id=current.id,
+                       resource_type="user", resource_id=current.id, ip_address=client_ip(request),
+                       metadata={"scope": "other_sessions", "count": count})
+    return {"revoked": count}

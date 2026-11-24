@@ -1,6 +1,6 @@
 # Implementation status
 
-_Last updated: 2026-11-24 (Round 2 - Phase 4 repository intelligence)_
+_Last updated: 2026-11-24 (Round 3 - Phase 7 administration and security hardening)_
 
 Round 1 delivers Phase 0 plus a thin but real path through Phases 1-6 of the roadmap (spec §23). An engineer can sign in with GitLab, pick an issue, and watch agents analyse, plan, code, test and review. They approve at each gate and get a merge request. The five architectural decisions are in place throughout:
 
@@ -11,6 +11,100 @@ Round 1 delivers Phase 0 plus a thin but real path through Phases 1-6 of the roa
 | LangGraph + Postgres checkpoints | `workflows/{graph_builder,nodes,routing,checkpointing,runner}.py` | Workflow tests rebuild the graph from the checkpoint between every approval (simulated worker restart), retry from checkpoint, stalled-task recovery |
 | Isolated execution | `modules/execution/{docker_executor,command_validator}.py`, `workers/sandbox_worker.py` | Container-spec assertions (network none, read-only, UID 1000, cap_drop ALL, no-new-privileges, pids/mem/cpu); command allowlist; symlink escape hardening |
 | Configuration-driven AI | `modules/ai_providers/{model_registry,openai_compatible}.py`, Admin → AI & Agents | Test changes the model and prompt mid-task; the next node uses the new config with no restart |
+
+## Phase report - Round 3: Phase 7 administration and security hardening (spec §13.2, §13.9, §13.10, §14, §18)
+
+```text
+PHASE: Phase 7 - Administration and Security Hardening
+STATUS: Complete. Verified locally without Docker (embedded Postgres, fakeredis, mocked GitLab/LLM); the Redis
+rate-limit store, the nginx real-IP configuration and Prometheus scraping are unverified here.
+
+ACCEPTANCE CRITERIA (spec Phase 7):
+- Admin functions protected: every /api route is checked automatically - anonymous -> 401, and every
+  /api/v1/admin route -> 403 for developer, reviewer and viewer (tests/security/test_route_protection.py).
+- Credentials encrypted: AES-GCM at rest (unchanged); secrets never returned; new key-rotation command
+  re-encrypts every *encrypted* column, and monitoring shows secrets still on retired keys.
+- Tenant boundaries enforced: an administrator of another organization gets 404 on users, roles, sessions,
+  tasks and project index endpoints, and sees none of the audit trail or users (test_tenant_isolation.py).
+- High-risk actions require approval: dependency/migration/security changes (existing), sensitive commands
+  (existing) and now sandbox runs with network access when the policy is "approval" (previously it
+  behaved like "allow").
+- All sensitive operations audited: added role create/update/delete with permission diff, user unlock,
+  session revocation (admin and self), access-policy changes, audit export, maintenance recovery, account
+  lockout, failed sign-ins for disabled accounts / closed registration / OAuth errors, permission denials,
+  CSRF failures, rate-limit hits and blocked secrets.
+
+IMPLEMENTED:
+- RBAC without privilege escalation (modules/security/rbac.py): nobody grants permissions they lack;
+  nobody manages a user holding permissions they lack (an Admin can no longer demote or disable a Super
+  Admin - previously possible); only Super Admins grant Super Admin; the last active Super Admin is
+  protected; no self role change/disable; administrators cannot edit the role they hold (previously a
+  users.manage holder could add any permission to their own role).
+- Custom roles: create / edit display name, description and permissions / delete (built-in roles cannot be
+  deleted; roles in use cannot be deleted). Permission catalogue with groups, descriptions and "sensitive"
+  flags drives the role editor.
+- User management: filters (role, active/disabled/locked, search incl. email), pagination, active-session
+  counts, per-user session list, end one/all sessions, unlock, confirmation dialogs.
+- Session policy (enforced in SessionService on every request): absolute lifetime (= General "Session
+  timeout", previously stored but ignored; sliding expiry without cap removed), idle timeout, max sessions per
+  user (oldest ended), shortened limits apply to open sessions. Users see and end their own sessions.
+- Sign-in lockout: configurable threshold/duration for password sign-in, same response for locked accounts
+  whatever the password, admin unlock, reset-admin-password clears it.
+- General settings now enforced: registration on/off (first-time GitLab users refused), maintenance mode (only
+  administrators start tasks), organization-wide concurrent task limit, default execution mode shared with the
+  workflow policy. Saving General no longer wipes the indexing/access settings stored in the same row.
+- Rate limiting: default limit on every /api route (RATE_LIMIT_DEFAULT, per session or client address),
+  stricter limits for task creation, search and indexing, Redis-backed in docker compose (previously
+  in-memory per process and only on four sign-in routes). Client address: nginx overwrites X-Forwarded-For
+  (real_ip only from local proxies), the backend no longer trusts a client-supplied header.
+- Security monitoring: Prometheus counter codepilot_security_events_total; Audit Logs -> Security monitoring
+  (failed sign-ins, lockouts, denials, CSRF, rate limits, blocked secrets, locked accounts, privileged
+  accounts, top source addresses, encryption key status); /metrics optionally requires METRICS_TOKEN.
+- Audit viewer: filters (action group, outcome, user, resource, free text, date range), CSV/JSON export (up to
+  50,000 rows, formula-injection safe, audited).
+- Secret scanning (core/secret_scanner.py): GitLab/GitHub/AWS/Google/Slack/Stripe/OpenAI-style tokens, private
+  keys, JWTs, credentials in URLs and random-looking literals assigned to secret-like names; placeholders and
+  environment lookups ignored. Applied to generated files (added lines only) and, as a last gate before
+  commit/MR, to every added diff line and the MR description; a finding fails the task with nothing pushed,
+  an audit record and a timeline event.
+- Security policy form (structured, JSON view still available) and General settings form in Admin Settings.
+- Indexing a repository now needs tasks.create (viewers can no longer start index runs).
+
+DATABASE CHANGES:
+- 0004_security_hardening: users.failed_login_count, users.locked_until.
+
+API ENDPOINTS:
+- Users: GET /admin/users (role/status/search filters), PUT /admin/users/{id}, POST /admin/users/{id}/unlock,
+  GET|DELETE /admin/users/{id}/sessions, DELETE /admin/users/{id}/sessions/{sid}.
+- Roles: GET /admin/roles (with catalogue), POST /admin/roles, PUT|DELETE /admin/roles/{id}.
+- GET|PUT /admin/access-policy; GET /admin/security/overview; GET /admin/audit-logs (new filters);
+  GET /admin/audit-logs/export; POST /auth/sessions/revoke-others.
+- Operator: python -m app.manage rotate-secrets.
+
+TESTS:
+- New tests/security suite (54 tests): RBAC escalation paths, last Super Admin, custom role lifecycle +
+  config versions, role changes effective next request, user filters; session lifetime/idle/concurrency,
+  admin and self revocation, disable ends sessions, lockout + unlock + expiry, registration closed audited;
+  automatic route-protection matrix, denial/CSRF auditing with de-duplication, metrics token; tenant
+  isolation; audit filters/export/CSV injection, security overview, rate-limit 429 + event; secret scanner
+  precision/recall table, diff-only scanning, key rotation.
+- Workflow: generated secret rejected, commit gate blocks a secret planted in the work tree (no commit, no
+  MR, audit + event), network "approval" policy creates a sensitive-command approval before any run.
+- Frontend: role editor (non-grantable permissions disabled, diff, save), create role, user disable
+  confirmation + unlock, audit filters + export URL, security policy form, own sessions dialog.
+
+TEST RESULTS (2026-11-24, Windows 10, Python 3.12, Node 20.18):
+- backend: 182 passed, 1 skipped; ruff clean.
+- frontend: 21 passed; tsc strict clean; eslint clean; production build OK; air-gap check passed.
+- contract: 110 frontend API calls checked against OpenAPI, 0 missing.
+
+KNOWN LIMITATIONS:
+- Per-project security/workflow policy overrides are supported by the API but have no UI yet.
+- tasks.view_all is reserved (task lists are scoped by GitLab read access for everyone).
+- Account lockout applies to password sign-in; GitLab sign-in relies on GitLab's own protections.
+- Security-event de-duplication is per process (30 s window); counters are per process (Prometheus sums them).
+- Audit retention/archiving and tamper-evident hashing are not implemented.
+```
 
 ## Phase report - Round 2: Phase 4 repository intelligence (spec §9, §16.5, §28.6)
 
@@ -200,6 +294,8 @@ NEXT PHASE:
 - Validate on the connected test server: docker compose up, GitLab OAuth, llm_smoke.py, index a real project
   with an embedding model, one supervised task end to end; fold any API shape differences back into fixtures.
 - (Done in Round 2) Phase 4 depth: semantic indexing, incremental runs, index history, symbols endpoint.
-- Phase 7: admin hardening (role editor UX, session policies, audit export), security test suite.
+- (Done in Round 3) Phase 7: RBAC hardening, custom roles, session policy, lockout, audit export, security
+  monitoring, secret scanning gate, rate limiting, security test suite.
+- Phase 7 follow-ups: per-project policy override UI, audit retention, Playwright E2E for admin flows.
 - Phase 8: analytics, backup/restore runbook, Playwright E2E, AI evaluation harness, multi-host sandbox pool.
 ```

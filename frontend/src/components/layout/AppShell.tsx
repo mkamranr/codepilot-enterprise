@@ -3,11 +3,13 @@ import {
   Activity, Bell, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, ClipboardList, FileBarChart, FolderOpen, Home,
   LogOut, Plug, ScrollText, Search, Settings, SlidersHorizontal, Users, UsersRound,
   KeyRound,
+  MonitorSmartphone,
 } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { ChangePasswordDialog } from "@/features/auth/ChangePasswordDialog";
+import { SessionsDialog } from "@/features/auth/SessionsDialog";
 import { useLogout, usePermissions } from "@/hooks/useAuth";
 import { get } from "@/lib/api";
 import type { DashboardSummary } from "@/lib/types";
@@ -90,6 +92,7 @@ function Sidebar() {
   const toggle = useUiStore((s) => s.toggleSidebar);
   const logout = useLogout();
   const [pwOpen, setPwOpen] = useState(false);
+  const [sessionsOpen, setSessionsOpen] = useState(false);
   const { data } = useQuery({ queryKey: ["dashboard", "7d"], queryFn: () => get<DashboardSummary>("/dashboard/summary", { period: "7d" }), refetchInterval: 30_000 });
   const pending = data?.metrics.awaiting_approval ?? 0;
   return (
@@ -122,6 +125,9 @@ function Sidebar() {
           <DropdownMenu.Portal>
             <DropdownMenu.Content side="right" align="end" sideOffset={8} className="z-50 min-w-52 rounded-lg border bg-card p-1 shadow-lg">
               <div className="px-2 py-1.5 text-xs text-muted-foreground">{me?.auth_method === "local" ? "Local administrator" : "Signed in via GitLab as"} <b>@{me?.username}</b> · {me?.role_display_name}</div>
+              <DropdownMenu.Item onSelect={() => setSessionsOpen(true)} className="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-sm outline-none hover:bg-muted">
+                <MonitorSmartphone className="size-4" /> Active sessions
+              </DropdownMenu.Item>
               {me?.has_password && (
                 <DropdownMenu.Item onSelect={() => setPwOpen(true)} className="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-sm outline-none hover:bg-muted">
                   <KeyRound className="size-4" /> Change password
@@ -137,6 +143,7 @@ function Sidebar() {
           </DropdownMenu.Portal>
         </DropdownMenu.Root>
         <ChangePasswordDialog open={pwOpen} onOpenChange={setPwOpen} />
+        <SessionsDialog open={sessionsOpen} onOpenChange={setSessionsOpen} />
       </div>
     </aside>
   );

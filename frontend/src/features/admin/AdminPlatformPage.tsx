@@ -10,6 +10,7 @@ import { Field, Input, Select, Switch, Textarea } from "@/components/ui/form";
 import { usePermissions } from "@/hooks/useAuth";
 import { get, post, put } from "@/lib/api";
 import { formatDateTime } from "@/lib/utils";
+import { SecurityPolicyForm } from "./SecurityPolicyForm";
 import { ConnectionResult, JsonEditor, SecretState, Section, tryParse, useSave } from "./shared";
 
 interface GitLabConfig { id: string; name: string; base_url: string; api_url: string | null; oauth_client_id: string | null; oauth_client_secret_set: boolean; oauth_scopes: string[]; redirect_uri: string | null; effective_redirect_uri: string; api_timeout_seconds: number; connect_timeout_seconds: number; ssl_verify: boolean; ca_cert_configured: boolean; proxy_url: string | null; enabled: boolean; last_connection_check: Record<string, unknown> | null }
@@ -147,19 +148,14 @@ const WORKFLOW_TOGGLES: [string, string, string][] = [
 
 export function PoliciesTab({ canManage }: { canManage: boolean }) {
   const wf = useQuery({ queryKey: ["admin", "policy", "workflow"], queryFn: () => get<PolicyDoc>("/admin/workflow-policies") });
-  const sec = useQuery({ queryKey: ["admin", "policy", "security"], queryFn: () => get<PolicyDoc>("/admin/security-policies") });
   const [w, setW] = useState<Record<string, unknown> | null>(null);
-  const [secText, setSecText] = useState("");
   useEffect(() => { if (wf.data) setW(wf.data.effective); }, [wf.data]);
-  useEffect(() => { if (sec.data) setSecText(JSON.stringify(sec.data.effective, null, 2)); }, [sec.data]);
-  const saveWf = useSave((s: Record<string, unknown>) => put("/admin/workflow-policies", s), [["admin", "policy", "workflow"], ["policies"]]);
-  const parsedSec = tryParse(secText);
-  const saveSec = useSave((s: unknown) => put("/admin/security-policies", s), [["admin", "policy", "security"]]);
+  const saveWf = useSave((s: Record<string, unknown>) => put("/admin/workflow-policies", s), [["admin", "policy", "workflow"], ["policies"], ["admin", "general"]]);
   if (wf.isLoading || !w) return <Skeleton className="h-80" />;
   const mandatory = new Set((w.mandatory as string[]) ?? []);
   const toggleMandatory = (k: string) => { const m = new Set(mandatory); if (m.has(k)) m.delete(k); else m.add(k); setW({ ...w, mandatory: [...m] }); };
   return (
-    <div className="grid gap-6 xl:grid-cols-2">
+    <div className="space-y-8">
       <Section title="Workflow policy" description="Organization defaults. 'Mandatory' settings cannot be relaxed when creating a task.">
         <Card>
           <CardBody className="divide-y pt-3">
@@ -185,16 +181,7 @@ export function PoliciesTab({ canManage }: { canManage: boolean }) {
           </CardBody>
         </Card>
       </Section>
-      <Section title="Security policy" description="Protected branches, sensitive files, high-risk change detection, project allow-lists and network policy.">
-        <Card>
-          <CardBody className="space-y-3 pt-5">
-            <JsonEditor value={secText} onChange={setSecText} invalid={!parsedSec.ok} rows={26} />
-            {!parsedSec.ok && <p className="text-xs text-danger">{parsedSec.error}</p>}
-            {saveSec.error && <ErrorState error={saveSec.error} />}
-            {canManage && <Button variant="primary" disabled={!parsedSec.ok} loading={saveSec.isPending} onClick={() => parsedSec.ok && saveSec.mutate(parsedSec.value)}><Save /> Save security policy</Button>}
-          </CardBody>
-        </Card>
-      </Section>
+      <SecurityPolicyForm canManage={canManage} />
     </div>
   );
 }

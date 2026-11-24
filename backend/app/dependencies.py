@@ -38,9 +38,8 @@ class CurrentUser:
 
 
 def client_ip(request: Request) -> str | None:
-    fwd = request.headers.get("x-forwarded-for")
-    if fwd:
-        return fwd.split(",")[0].strip()
+    """Client address for audit records. uvicorn (--proxy-headers) resolves it from the X-Forwarded-For header
+    set by our nginx, which overwrites any client-supplied value; the raw header is never trusted here."""
     return request.client.host if request.client else None
 
 
@@ -51,7 +50,10 @@ async def get_current_user(request: Request, db: AsyncSession = Depends(get_db_s
         raise AuthenticationError()
     csrf_header = request.headers.get("x-csrf-token") if request.method not in {"GET", "HEAD", "OPTIONS"} else None
     sess, user = await SessionService(db).validate(token, csrf_token=csrf_header)
-    return CurrentUser(user=user, session=sess, permissions=frozenset(user.role.permissions or []))
+    current = CurrentUser(user=user, session=sess, permissions=frozenset(user.role.permissions or []))
+    # Plain ids (not ORM objects) for security-event records written after the request transaction ended.
+    request.state.actor = (user.organization_id, user.id)
+    return current
 
 
 def require_permission(*permissions: str | P) -> Callable:

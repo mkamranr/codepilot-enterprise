@@ -35,6 +35,7 @@ class LoginResult:
     session_token: str
     csrf_token: str
     redirect_to: str
+    expires_at: datetime | None = None
 
 
 def _safe_redirect(path: str | None) -> str:
@@ -108,7 +109,7 @@ class AuthService:
                            resource_type="session", resource_id=sess.id, ip_address=ip,
                            metadata={"gitlab_instance": inst.name, "gitlab_username": account.gitlab_username})
         return LoginResult(user=user, session_token=session_token, csrf_token=csrf,
-                           redirect_to=record.redirect_to or "/")
+                           redirect_to=record.redirect_to or "/", expires_at=sess.expires_at)
 
     async def _sync_user(self, inst: GitLabInstance, profile: dict, tokens) -> tuple[User, GitLabAccount]:
         cipher = get_cipher()
@@ -127,6 +128,7 @@ class AuthService:
                 raise AuthenticationError("Your account has been disabled by an administrator.",
                                           code="account_disabled")
         else:
+            await self._ensure_registration_open(inst.organization_id, profile["username"])
             user = User(
                 organization_id=inst.organization_id,
                 username=await self._free_username(inst.organization_id, profile["username"]),
@@ -154,6 +156,21 @@ class AuthService:
         await self.db.flush()
         return user, account
 
+    async def _ensure_registration_open(self, org_id: uuid.UUID, username: str) -> None:
+        """With registration disabled (Administration → General) only existing users and bootstrap
+        administrators can sign in; first-time GitLab users are refused."""
+        from app.database.models import SystemSettings
+
+        row = (await self.db.execute(select(SystemSettings).where(SystemSettings.organization_id == org_id))
+               ).scalar_one_or_none()
+        if ((row.settings or {}) if row else {}).get("registration_enabled", True):
+            return
+        admins = {u.strip().lower() for u in get_settings().bootstrap_admin_usernames.split(",") if u.strip()}
+        if username.lower() in admins:
+            return
+        raise AuthenticationError("New accounts are not being accepted. Ask an administrator for access.",
+                                  code="registration_closed")
+
     async def _free_username(self, org_id: uuid.UUID, wanted: str, keep: str | None = None) -> str:
         taken = (await self.db.execute(select(User.id).where(
             User.organization_id == org_id, func.lower(User.username) == wanted.lower()))).first()
@@ -163,23 +180,55 @@ class AuthService:
 
     async def local_login(self, *, username: str, password: str, ip: str | None,
                           user_agent: str | None, redirect_to: str | None = None) -> LoginResult:
+        from app.modules.security.access_policy import get_access_policy
+        from app.modules.security.events import count_security_event
+
         user = (await self.db.execute(select(User).where(
             func.lower(User.username) == username.strip().lower(), User.password_hash.is_not(None))
         )).scalars().first()
+        now = datetime.now(UTC)
+        policy = await get_access_policy(self.db, user.organization_id) if user else None
+        if user is not None and user.locked_until is not None and user.locked_until > now:
+            # Same response whatever the password, so a locked account cannot be used to guess it.
+            verify_password(password, None)
+            count_security_event("auth.login_locked")
+            await record_audit(self.db, action="auth.login_failed", org_id=user.organization_id, user_id=user.id,
+                               resource_type="session", ip_address=ip, outcome="denied",
+                               metadata={"method": "local", "username": username[:100], "reason": "locked"})
+            raise AuthenticationError("This account is temporarily locked after repeated failed sign-ins. "
+                                      "Try again later or ask an administrator to unlock it.", code="account_locked")
         if not verify_password(password, user.password_hash if user else None) or user is None:
+            count_security_event("auth.login_failed")
+            meta = {"method": "local", "username": username[:100]}
+            if user is not None and policy is not None and policy.lockout_threshold:
+                user.failed_login_count = (user.failed_login_count or 0) + 1
+                meta["failed_attempts"] = user.failed_login_count
+                if user.failed_login_count >= policy.lockout_threshold:
+                    user.locked_until = now + timedelta(minutes=policy.lockout_minutes)
+                    user.failed_login_count = 0
+                    count_security_event("auth.account_locked")
+                    await record_audit(self.db, action="security.account_locked", org_id=user.organization_id,
+                                       user_id=user.id, resource_type="user", resource_id=user.id, ip_address=ip,
+                                       outcome="denied", metadata={"until": user.locked_until.isoformat(),
+                                                                   "threshold": policy.lockout_threshold})
             await record_audit(self.db, action="auth.login_failed", org_id=user.organization_id if user else None,
                                user_id=user.id if user else None, resource_type="session", ip_address=ip,
-                               metadata={"method": "local", "username": username[:100]})
+                               outcome="failure", metadata=meta)
             raise AuthenticationError("Invalid username or password.", code="invalid_credentials")
         if not user.is_active:
+            await record_audit(self.db, action="auth.login_failed", org_id=user.organization_id, user_id=user.id,
+                               resource_type="session", ip_address=ip, outcome="denied",
+                               metadata={"method": "local", "username": username[:100], "reason": "disabled"})
             raise AuthenticationError("Your account has been disabled by an administrator.", code="account_disabled")
-        user.last_login_at = datetime.now(UTC)
+        user.last_login_at = now
+        user.failed_login_count = 0
+        user.locked_until = None
         session_token, csrf, sess = await SessionService(self.db).create(
-            user, gitlab_account_id=None, ip=ip, user_agent=user_agent)
+            user, gitlab_account_id=None, ip=ip, user_agent=user_agent, policy=policy)
         await record_audit(self.db, action="auth.login", org_id=user.organization_id, user_id=user.id,
                            resource_type="session", resource_id=sess.id, ip_address=ip, metadata={"method": "local"})
         return LoginResult(user=user, session_token=session_token, csrf_token=csrf,
-                           redirect_to=_safe_redirect(redirect_to))
+                           redirect_to=_safe_redirect(redirect_to), expires_at=sess.expires_at)
 
     async def change_password(self, user: User, *, current_password: str, new_password: str,
                               keep_session_id: uuid.UUID, ip: str | None) -> None:

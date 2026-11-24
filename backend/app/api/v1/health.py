@@ -27,6 +27,15 @@ async def health(request: Request):
 
 
 @router.get("/metrics", include_in_schema=False)
-async def metrics() -> Response:
-    # Served on the internal network only: nginx proxies /api and /health, not /metrics.
+async def metrics(request: Request) -> Response:
+    # nginx does not proxy /metrics; when METRICS_TOKEN is set the scraper must also send it as a bearer token.
+    from app.config import get_settings
+    from app.core.security import constant_time_equals
+
+    token = get_settings().metrics_token
+    if token:
+        given = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
+        if not given or not constant_time_equals(given, token):
+            return JSONResponse(status_code=401, content={"error": {"code": "unauthorized",
+                                                                    "message": "Metrics token required."}})
     return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
