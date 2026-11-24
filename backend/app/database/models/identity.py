@@ -39,6 +39,8 @@ class User(UUIDPk, Timestamps, Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     preferences: Mapped[dict] = mapped_column(JSONB, default=dict)
+    # Only local accounts (the bootstrap administrator) have a password; GitLab users never do.
+    password_hash: Mapped[str | None] = mapped_column(Text)
 
     role: Mapped[Role] = relationship(lazy="joined")
 

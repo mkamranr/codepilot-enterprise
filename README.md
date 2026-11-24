@@ -48,7 +48,7 @@ Linux/macOS: `make init`, `make check`. Run the individual commands as listed in
 
 Notes:
 - `dev_services.py` gives you real PostgreSQL (via `pgserver`) and an in-memory Redis (`fakeredis`). It is for development only.
-- Sign-in needs a reachable GitLab. Set `GITLAB_BOOTSTRAP_*` in `backend/.env`.
+- Set `ADMIN_PASSWORD` in `backend/.env` to sign in as the local administrator; GitLab sign-in (configured in Admin Settings → Integrations → GitLab) needs a reachable GitLab.
 - Tests never need GitLab or an LLM. They replay recorded HTTP fixtures (see `backend/tests/fixtures/gitlab/README.md`).
 - Sandbox execution needs Docker. Without it, a task fails at the testing stage with a clear error.
 
@@ -73,7 +73,7 @@ On an internet-connected Linux server with Docker:
 ```
 git clone https://github.com/mkamranr/codepilot-enterprise.git && cd codepilot-enterprise
 docker compose build && make sandbox-images
-cp .env.example .env        # fill in secrets, APP_URL and GITLAB_BOOTSTRAP_*
+cp .env.example .env        # fill in secrets, APP_URL and ADMIN_PASSWORD
 docker compose up -d
 ```
 The full step-by-step guide is in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). It covers the GitLab OAuth app, HTTPS, AI provider setup, watching tasks, updates, backup and troubleshooting. Air-gapped installation will be documented once the platform is complete.

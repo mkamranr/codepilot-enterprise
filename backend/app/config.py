@@ -60,6 +60,11 @@ class Settings(BaseSettings):
     gitlab_bootstrap_scopes: str = "api read_user"
     gitlab_bootstrap_verify_ssl: bool = True
 
+    # Local administrator created at first start so GitLab can be configured from the UI. The password is only
+    # used to create the account; later changes happen in the UI (or `python -m app.manage reset-admin-password`).
+    admin_username: str = "admin"
+    admin_password: str = ""
+
     # GitLab usernames that become Super Admin at first login. If empty, the first user becomes Super Admin.
     bootstrap_admin_usernames: str = ""
 
@@ -77,6 +82,8 @@ class Settings(BaseSettings):
             problems.append("ENCRYPTION_KEY is required")
         if not self.cookie_secure:
             problems.append("COOKIE_SECURE must be true (serve CodePilot over HTTPS)")
+        if self.admin_password and len(self.admin_password) < 12:
+            problems.append("ADMIN_PASSWORD must be at least 12 characters")
         if problems:
             raise ValueError("Refusing to start in production: " + "; ".join(problems))
         return self

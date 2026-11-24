@@ -70,15 +70,7 @@ sudo mkdir -p /srv/codepilot/execution
 sudo chown 1000:1000 /srv/codepilot/execution
 ```
 
-### 4.2 GitLab OAuth application
-In GitLab, open **Admin Area → Applications → New application**. A group or user application also works.
-- **Redirect URI:** `<APP_URL>/api/v1/auth/gitlab/callback`, for example `https://codepilot.example.com/api/v1/auth/gitlab/callback`
-- **Confidential:** yes
-- **Scopes:** `api`, `read_user`
-
-Copy the **Application ID** and **Secret**.
-
-### 4.3 `.env`
+### 4.2 `.env`
 ```bash
 cp .env.example .env
 python3 -c "import secrets; [print(n+'='+secrets.token_urlsafe(32)) for n in ('ENCRYPTION_KEY','SESSION_SECRET','POSTGRES_PASSWORD')]"
@@ -89,14 +81,14 @@ Paste the three generated values into `.env`, then set:
 |---|---|
 | `APP_URL` | The exact URL users open, e.g. `https://codepilot.example.com` (no trailing slash) |
 | `ENCRYPTION_KEY`, `SESSION_SECRET`, `POSTGRES_PASSWORD` | generated above. **Back up `ENCRYPTION_KEY`**: without it, stored GitLab tokens and provider keys can't be decrypted |
-| `GITLAB_BOOTSTRAP_BASE_URL` | your GitLab, e.g. `https://gitlab.example.com` |
-| `GITLAB_BOOTSTRAP_CLIENT_ID` / `_CLIENT_SECRET` | from 4.2 |
-| `GITLAB_BOOTSTRAP_VERIFY_SSL` | `true`. For a GitLab behind an internal CA, keep `true` and paste the CA in Admin Settings → Integrations → GitLab after first login |
-| `BOOTSTRAP_ADMIN_USERNAMES` | your GitLab username, e.g. `mkamranr`. Empty means the first person to log in becomes Super Admin |
+| `ADMIN_USERNAME` / `ADMIN_PASSWORD` | the local administrator for your first sign-in (password at least 12 characters). The account is created at startup; change the password later in the UI |
+| `BOOTSTRAP_ADMIN_USERNAMES` | optional: your GitLab username, e.g. `mkamranr`, so your GitLab login also becomes Super Admin. Otherwise the local admin assigns roles in Admin Settings → Users & Access |
 | `EXECUTION_DATA_HOST_DIR` | `/srv/codepilot/execution` (from 4.1) |
-| `HTTP_PORT` | host port nginx listens on (default `80`) |
+| `HTTP_PORT` | host port nginx listens on (default `80`; use e.g. `8080` if port 80 is taken) |
 
-### 4.4 HTTPS or a quick HTTP trial
+GitLab does **not** need to be configured in `.env`. Leave `GITLAB_BOOTSTRAP_*` empty and configure GitLab in the UI after the first sign-in (section 6).
+
+### 4.3 HTTPS or a quick HTTP trial
 With `APP_ENV=production`, the app **refuses to start** unless `COOKIE_SECURE=true`, so sessions only work over HTTPS. Pick one of the options below.
 
 **Option 1: HTTP trial (fastest, for a test server only).** In `.env`:
@@ -105,7 +97,7 @@ APP_ENV=staging
 COOKIE_SECURE=false
 APP_URL=http://<server-ip-or-name>
 ```
-Use the matching `http://.../api/v1/auth/gitlab/callback` as the GitLab redirect URI.
+The GitLab redirect URI is then `http://<server-ip-or-name>/api/v1/auth/gitlab/callback` (include the port if `HTTP_PORT` isn't 80).
 
 **Option 2: HTTPS with Caddy (automatic Let's Encrypt certificate).** You need a DNS name pointing to the server and ports 80 and 443 open.
 1. In `.env`, set `HTTP_PORT=8080` and `APP_URL=https://codepilot.example.com`.
@@ -145,24 +137,44 @@ To start the optional monitoring stack, run `docker compose --profile monitoring
 
 ---
 
-## 6. First login and AI setup
+## 6. First login, GitLab and AI setup
 
-1. Open `APP_URL` and click **Sign in with GitLab**. You land on the Dashboard as Super Admin.
-2. **Admin Settings → Integrations → AI Providers → Add provider:**
+### 6.1 Sign in as administrator
+Open `APP_URL`. Until GitLab is set up, the login page shows only **Administrator sign in**. Use `ADMIN_USERNAME`/`ADMIN_PASSWORD` from `.env`, then change the password via the user menu (bottom left) → **Change password**.
+
+The local administrator can configure everything, but it has no GitLab identity. To browse repositories or run tasks, you sign in with GitLab (6.3), because every GitLab action uses the signed-in user's own token.
+
+### 6.2 Configure GitLab sign-in
+1. In GitLab, open **Admin Area → Applications → New application**. A group or user application also works.
+   - **Redirect URI:** shown in CodePilot under Admin Settings → Integrations → GitLab ("Redirect URI (register in GitLab)"). It is `<APP_URL>/api/v1/auth/gitlab/callback`.
+   - **Confidential:** yes. **Scopes:** `api`, `read_user`.
+2. In CodePilot, go to **Admin Settings → Integrations → GitLab** and fill in:
+   - GitLab URL
+   - Application ID and secret
+   - a custom CA certificate, if GitLab uses an internal CA
+3. Switch **Enable GitLab sign-in** on, then click **Update configuration** and **Test connection**.
+
+Turning the switch off hides the GitLab button and stops GitLab operations; only the local administrator can then sign in. CodePilot refuses to disable it when no local administrator exists, so you can't lock yourself out.
+
+### 6.3 Sign in with GitLab
+Sign out and click **Continue with GitLab**. If your username is in `BOOTSTRAP_ADMIN_USERNAMES`, you're Super Admin. Otherwise, sign in as the administrator again and grant your GitLab user a role in **Admin Settings → Users & Access**. The administrator form stays available behind **Sign in as administrator** on the login page.
+
+### 6.4 AI setup
+1. **Admin Settings → Integrations → AI Providers → Add provider:**
    - Type: OpenAI-compatible.
    - Base URL: e.g. `http://<vllm-host>:8000/v1`.
    - API key, if your endpoint needs one.
 
    Click **Test connection**.
-3. **Model Profiles:** add one per model. Use the model id exactly as the server serves it. Set the context window and whether the model supports structured output.
-4. **Admin Settings → Configuration → Agent Settings:** assign a model profile to each agent. Prompts, limits and tools are also edited here; changes apply at the next agent step with no restart.
-5. Optional: check the model from the server:
+2. **Model Profiles:** add one per model. Use the model id exactly as the server serves it. Set the context window and whether the model supports structured output.
+3. **Admin Settings → Configuration → Agent Settings:** assign a model profile to each agent. Prompts, limits and tools are also edited here; changes apply at the next agent step with no restart.
+4. Optional: check the model from the server:
    ```bash
    docker compose run --rm --no-deps -v "$PWD/scripts:/scripts:ro" backend \
      python /scripts/development/llm_smoke.py --base-url http://<vllm-host>:8000/v1
    ```
    It reports whether the model returns valid structured output.
-6. **Configuration → Execution:** the execution profiles point at the sandbox images built in step 3. Sandboxes have no network, so if a project's tests need extra packages, build a derived image with them installed. Base it on `infrastructure/docker/sandbox/<lang>/Dockerfile` and point the profile at the new image.
+5. **Configuration → Execution:** the execution profiles point at the sandbox images built in step 3. Sandboxes have no network, so if a project's tests need extra packages, build a derived image with them installed. Base it on `infrastructure/docker/sandbox/<lang>/Dockerfile` and point the profile at the new image.
 
 ---
 
@@ -227,14 +239,16 @@ gunzip -c codepilot-YYYY-MM-DD.sql.gz | docker compose exec -T postgres psql -U 
 
 | Symptom | Cause / fix |
 |---|---|
-| backend exits with `Refusing to start in production: ...` | Missing or short `SESSION_SECRET`/`ENCRYPTION_KEY`, or `COOKIE_SECURE=false` while `APP_ENV=production` (see 4.4) |
+| backend exits with `Refusing to start in production: ...` | Missing or short `SESSION_SECRET`/`ENCRYPTION_KEY`, or `COOKIE_SECURE=false` while `APP_ENV=production` (see 4.3) |
 | `docker compose build` fails downloading packages | Check the server's outbound internet, proxy and DNS. Behind a corporate proxy, configure Docker's proxy (`~/.docker/config.json` `proxies`) |
+| Login page says no administrator account exists | Set `ADMIN_PASSWORD` (12+ characters) in `.env` and run `docker compose up -d` again; the account is created at startup |
+| Forgot the administrator password | `docker compose exec backend python -m app.manage reset-admin-password` |
 | GitLab says *The redirect URI included is not valid* | The redirect URI in GitLab must equal `${APP_URL}/api/v1/auth/gitlab/callback` exactly (scheme, host, port) |
-| Login succeeds but you return to the login page | Secure cookie over plain HTTP. Use HTTPS, or the HTTP trial settings in 4.4 |
+| Login succeeds but you return to the login page | Secure cookie over plain HTTP. Use HTTPS, or the HTTP trial settings in 4.3 |
 | `CERTIFICATE_VERIFY_FAILED` to GitLab or the LLM | Paste the CA certificate (PEM) in the GitLab instance or AI provider settings |
-| Timeline only updates after a page refresh | The front proxy is buffering SSE; see the options in 4.4 |
+| Timeline only updates after a page refresh | The front proxy is buffering SSE; see the options in 4.3 |
 | Testing stage fails: *image not found* | Run `make sandbox-images`, or build the image named in the execution profile |
 | Testing stage fails: *permission denied* in the workspace | `EXECUTION_DATA_HOST_DIR` isn't owned by `1000:1000` (4.1) |
-| Tests fail because packages can't be downloaded | Sandboxes have no network by design. Bake the dependencies into a derived sandbox image (6.6) |
+| Tests fail because packages can't be downloaded | Sandboxes have no network by design. Bake the dependencies into a derived sandbox image (6.4, step 5) |
 | Agent step fails with `LLMProviderError` | Run *Test connection* under Integrations. Check that the model id matches what the server serves and the context window is right |
 | Push or MR rejected (403) | The signed-in user needs Developer access or higher, and the target branch must not be protected against them |

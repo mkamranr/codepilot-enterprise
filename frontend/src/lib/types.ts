@@ -18,9 +18,16 @@ export interface Me {
   role_display_name: string;
   permissions: string[];
   organization_id: string;
+  auth_method?: "gitlab" | "local";
+  has_password?: boolean;
   organization_name?: string | null;
   preferences: Record<string, unknown>;
   gitlab_accounts: { instance_id: string; instance_name: string; gitlab_username: string; scopes: string[]; token_expires_at: string | null; connected_at: string }[];
+}
+
+export interface AuthOptions {
+  local_login_enabled: boolean;
+  gitlab_login_enabled: boolean;
 }
 
 export interface PublicInstance {

@@ -133,6 +133,12 @@ async def put_gitlab(body: GitLabConfigIn, request: Request, current: CurrentUse
     if body.ca_cert_pem and "BEGIN CERTIFICATE" not in body.ca_cert_pem:
         raise ValidationError("CA certificate must be PEM encoded.")
     inst = await _primary(db, current.org_id)
+    if not body.enabled and (inst is None or inst.enabled):
+        from app.modules.authentication.local_accounts import local_admin_available
+
+        if not await local_admin_available(db, current.org_id):
+            raise ValidationError("Disabling GitLab sign-in would lock everyone out: no local administrator account "
+                                  "exists. Set ADMIN_PASSWORD and restart first.", code="lockout_prevented")
     action = "updated"
     if inst is None:
         inst = GitLabInstance(organization_id=current.org_id, is_primary=True)

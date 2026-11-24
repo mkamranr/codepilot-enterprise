@@ -1,19 +1,21 @@
-import { useQuery } from "@tanstack/react-query";
-import { GitBranch, Lock, ShieldCheck, Workflow } from "lucide-react";
-import { useState } from "react";
-import { Navigate, useSearchParams } from "react-router-dom";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { GitBranch, KeyRound, Lock, ShieldCheck, Workflow } from "lucide-react";
+import { useState, type FormEvent } from "react";
+import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { Logo } from "@/components/layout/AppShell";
 import { Button } from "@/components/ui/button";
 import { ErrorState } from "@/components/ui/feedback";
-import { Field, Select } from "@/components/ui/form";
-import { useMe } from "@/hooks/useAuth";
-import { get } from "@/lib/api";
-import type { PublicInstance } from "@/lib/types";
+import { Field, Input, Select } from "@/components/ui/form";
+import { ME_KEY, useMe } from "@/hooks/useAuth";
+import { get, post } from "@/lib/api";
+import type { AuthOptions, PublicInstance } from "@/lib/types";
 
 const ERRORS: Record<string, string> = {
   oauth_state_invalid: "Your sign-in request expired or could not be verified. Please try again.",
   access_denied: "GitLab authorization was cancelled.",
   user_disabled: "Your account has been disabled. Contact an administrator.",
+  account_disabled: "Your account has been disabled. Contact an administrator.",
+  gitlab_not_configured: "GitLab sign-in is not enabled. Sign in as administrator to configure it.",
 };
 
 function GitLabMark() {
@@ -30,11 +32,38 @@ function GitLabMark() {
   );
 }
 
+function LocalLoginForm({ redirect, primary }: { redirect: string; primary: boolean }) {
+  const qc = useQueryClient();
+  const navigate = useNavigate();
+  const [username, setUsername] = useState("admin");
+  const [password, setPassword] = useState("");
+  const login = useMutation({
+    mutationFn: () => post<{ ok: boolean; redirect_to: string }>("/auth/local/login", { username, password, redirect }),
+    onSuccess: async (r) => {
+      await qc.invalidateQueries({ queryKey: ME_KEY });
+      navigate(r.redirect_to === "/" ? "/dashboard" : r.redirect_to, { replace: true });
+    },
+  });
+  const submit = (e: FormEvent) => { e.preventDefault(); login.mutate(); };
+  return (
+    <form onSubmit={submit} className="space-y-3 rounded-lg border bg-card p-4" aria-label="Administrator sign in">
+      <div className="flex items-center gap-2 text-sm font-medium"><KeyRound className="size-4 text-muted-foreground" /> Administrator sign in</div>
+      {login.error && <ErrorState error={login.error} />}
+      <Field label="Username"><Input autoComplete="username" value={username} onChange={(e) => setUsername(e.target.value)} required /></Field>
+      <Field label="Password"><Input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required autoFocus /></Field>
+      <Button type="submit" variant={primary ? "primary" : "secondary"} size="lg" className="w-full" loading={login.isPending} disabled={!username || !password}>Sign in</Button>
+      <p className="text-xs text-muted-foreground">The administrator account can configure the platform. Working with repositories requires signing in with GitLab.</p>
+    </form>
+  );
+}
+
 export function LoginPage() {
   const [params] = useSearchParams();
   const { data: me } = useMe();
   const { data: instances, error } = useQuery({ queryKey: ["auth", "instances"], queryFn: () => get<PublicInstance[]>("/auth/instances") });
+  const { data: options } = useQuery({ queryKey: ["auth", "options"], queryFn: () => get<AuthOptions>("/auth/options") });
   const [instanceId, setInstanceId] = useState<string>("");
+  const [showLocal, setShowLocal] = useState(false);
   const redirect = params.get("redirect") ?? "/dashboard";
   const errorCode = params.get("error");
   if (me) return <Navigate to={redirect} replace />;
@@ -48,7 +77,9 @@ export function LoginPage() {
         <div className="mx-auto w-full max-w-sm">
           <Logo />
           <h1 className="mt-10 text-2xl font-bold tracking-tight">Sign in</h1>
-          <p className="mt-1.5 text-sm text-muted-foreground">Use your GitLab account. CodePilot acts with your GitLab identity and permissions — never a shared token.</p>
+          <p className="mt-1.5 text-sm text-muted-foreground">{usable.length || !instances
+            ? "Use your GitLab account. CodePilot acts with your GitLab identity and permissions — never a shared token."
+            : "GitLab sign-in is not set up yet. Sign in with the administrator account to configure it."}</p>
           <div className="mt-8 space-y-4">
             {errorCode && <ErrorState error={new Error(ERRORS[errorCode] ?? "Sign-in failed. Please try again.")} />}
             {error && <ErrorState error={error} />}
@@ -59,13 +90,18 @@ export function LoginPage() {
                 </Select>
               </Field>
             )}
-            {instances && usable.length === 0 && (
-              <div className="rounded-md border bg-warning-soft px-3 py-2 text-sm">GitLab OAuth is not configured yet. An administrator must set the OAuth application in the server environment.</div>
+            {instances && usable.length === 0 && !options?.local_login_enabled && (
+              <div className="rounded-md border bg-warning-soft px-3 py-2 text-sm">GitLab sign-in is not configured and no administrator account exists. Set <code>ADMIN_PASSWORD</code> in the server's <code>.env</code> and restart, then sign in here as the administrator.</div>
             )}
-            <Button asChild={Boolean(loginHref)} variant="primary" size="lg" className="w-full" disabled={!loginHref}>
-              {loginHref ? <a href={loginHref}><GitLabMark /> Continue with GitLab</a> : <span><GitLabMark /> Continue with GitLab</span>}
-            </Button>
-            {usable.length === 1 && <p className="text-center text-xs text-muted-foreground">{usable[0]!.base_url}</p>}
+            {loginHref && (
+              <>
+                <Button asChild variant="primary" size="lg" className="w-full"><a href={loginHref}><GitLabMark /> Continue with GitLab</a></Button>
+                {usable.length === 1 && <p className="text-center text-xs text-muted-foreground">{usable[0]!.base_url}</p>}
+              </>
+            )}
+            {options?.local_login_enabled && (loginHref && !showLocal
+              ? <button type="button" onClick={() => setShowLocal(true)} className="mx-auto flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground"><KeyRound className="size-4" /> Sign in as administrator</button>
+              : <LocalLoginForm redirect={redirect} primary={!loginHref} />)}
           </div>
         </div>
       </div>

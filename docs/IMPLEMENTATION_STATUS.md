@@ -80,7 +80,7 @@ API ENDPOINTS:
   maintenance/recover-stalled.
 
 UI SCREENS:
-- Login, Dashboard (period selector, engineering-impact chart, agent status), Projects (workspace with status
+- Login (local administrator + GitLab OAuth; GitLab sign-in configured and enabled/disabled in Admin Settings), Dashboard (period selector, engineering-impact chart, agent status), Projects (workspace with status
   tabs + "Create New Project" stepper), Project workspace, Agents + Agent detail, Create task wizard (stepper),
   Tasks, Task Details, Approval center, Activity, Reports, Admin Settings: Configuration / Integrations /
   Users & Access / Audit Logs. Visual target: frontend/design.png (preview with frontend/scripts/ui-preview.mjs).

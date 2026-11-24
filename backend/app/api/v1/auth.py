@@ -2,8 +2,8 @@ import uuid
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Request
-from fastapi.responses import RedirectResponse
-from pydantic import BaseModel
+from fastapi.responses import JSONResponse, RedirectResponse
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -14,7 +14,8 @@ from app.core.rate_limit import limiter
 from app.database.models import GitLabAccount, GitLabInstance, Organization
 from app.database.session import get_db_session
 from app.dependencies import CurrentUser, client_ip, get_current_user
-from app.modules.authentication.service import AuthService
+from app.modules.authentication.local_accounts import local_login_enabled
+from app.modules.authentication.service import AuthService, LoginResult
 from app.modules.authentication.session_service import SessionService
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -49,6 +50,8 @@ class MeResponse(BaseModel):
     permissions: list[str]
     organization_id: uuid.UUID
     organization_name: str | None = None
+    auth_method: str = "gitlab"  # "gitlab" | "local" (how this session signed in)
+    has_password: bool = False
     preferences: dict
     gitlab_accounts: list[GitLabAccountInfo]
 
@@ -71,9 +74,69 @@ async def list_login_instances(db: AsyncSession = Depends(get_db_session)):
                            oauth_configured=bool(i.oauth_client_id and i.encrypted_client_secret)) for i in rows]
 
 
+class AuthOptions(BaseModel):
+    local_login_enabled: bool
+    gitlab_login_enabled: bool
+
+
+@router.get("/options", response_model=AuthOptions)
+async def login_options(db: AsyncSession = Depends(get_db_session)):
+    """Which sign-in methods the login page should offer."""
+    gitlab = (await db.execute(select(GitLabInstance.id).where(
+        GitLabInstance.enabled.is_(True), GitLabInstance.oauth_client_id.is_not(None),
+        GitLabInstance.encrypted_client_secret.is_not(None)).limit(1))).first()
+    return AuthOptions(local_login_enabled=await local_login_enabled(db), gitlab_login_enabled=gitlab is not None)
+
+
 def _cookie_kwargs() -> dict:
     s = get_settings()
     return {"secure": s.cookie_secure, "samesite": "lax"}
+
+
+def _set_session_cookies(resp, result: LoginResult) -> None:
+    settings = get_settings()
+    max_age = settings.session_ttl_hours * 3600
+    resp.set_cookie(settings.session_cookie_name, result.session_token, max_age=max_age, httponly=True, path="/",
+                    **_cookie_kwargs())
+    # Readable by the SPA, echoed back in X-CSRF-Token (double submit).
+    resp.set_cookie(settings.csrf_cookie_name, result.csrf_token, max_age=max_age, httponly=False, path="/",
+                    **_cookie_kwargs())
+
+
+class LocalLoginIn(BaseModel):
+    username: str = Field(..., min_length=1, max_length=255)
+    password: str = Field(..., min_length=1, max_length=1024)
+    redirect: str | None = None
+
+
+@router.post("/local/login")
+@limiter.limit("10/minute")
+async def local_login(request: Request, body: LocalLoginIn, db: AsyncSession = Depends(get_db_session)):
+    try:
+        result = await AuthService(db).local_login(username=body.username, password=body.password,
+                                                   ip=client_ip(request), user_agent=request.headers.get("user-agent"),
+                                                   redirect_to=body.redirect)
+    except ApplicationError:
+        await db.commit()  # keep the failed-login audit record
+        raise
+    resp = JSONResponse({"ok": True, "redirect_to": result.redirect_to})
+    _set_session_cookies(resp, result)
+    return resp
+
+
+class PasswordChangeIn(BaseModel):
+    current_password: str = Field(..., min_length=1, max_length=1024)
+    new_password: str = Field(..., min_length=1, max_length=1024)
+
+
+@router.post("/password", response_model=OkResponse)
+@limiter.limit("10/minute")
+async def change_password(request: Request, body: PasswordChangeIn, current: CurrentUser = Depends(get_current_user),
+                          db: AsyncSession = Depends(get_db_session)):
+    await AuthService(db).change_password(current.user, current_password=body.current_password,
+                                          new_password=body.new_password, keep_session_id=current.session.id,
+                                          ip=client_ip(request))
+    return OkResponse()
 
 
 @router.get("/gitlab/login")
@@ -111,12 +174,7 @@ async def gitlab_callback(request: Request, code: str | None = None, state: str 
         resp.delete_cookie(STATE_COOKIE, path="/api/v1/auth/gitlab")
         return resp
     resp = RedirectResponse(f"{settings.post_login_url}{result.redirect_to}", status_code=302)
-    max_age = settings.session_ttl_hours * 3600
-    resp.set_cookie(settings.session_cookie_name, result.session_token, max_age=max_age, httponly=True, path="/",
-                    **_cookie_kwargs())
-    # Readable by the SPA, echoed back in X-CSRF-Token (double submit).
-    resp.set_cookie(settings.csrf_cookie_name, result.csrf_token, max_age=max_age, httponly=False, path="/",
-                    **_cookie_kwargs())
+    _set_session_cookies(resp, result)
     resp.delete_cookie(STATE_COOKIE, path="/api/v1/auth/gitlab")
     return resp
 
@@ -125,8 +183,6 @@ async def gitlab_callback(request: Request, code: str | None = None, state: str 
 async def logout(request: Request, current: CurrentUser = Depends(get_current_user),
                  db: AsyncSession = Depends(get_db_session)):
     await AuthService(db).logout(current.session.id, current.user, client_ip(request))
-    from fastapi.responses import JSONResponse
-
     resp = JSONResponse({"ok": True})
     s = get_settings()
     resp.delete_cookie(s.session_cookie_name, path="/")
@@ -145,6 +201,8 @@ async def me(current: CurrentUser = Depends(get_current_user), db: AsyncSession 
         id=u.id, username=u.username, full_name=u.full_name, email=u.email, avatar_url=u.avatar_url,
         role=u.role.name, role_display_name=u.role.display_name, permissions=sorted(current.permissions),
         organization_id=u.organization_id, organization_name=org.name if org else None,
+        auth_method="gitlab" if current.session.gitlab_account_id else ("local" if u.password_hash else "gitlab"),
+        has_password=u.password_hash is not None,
         preferences=u.preferences or {},
         gitlab_accounts=[GitLabAccountInfo(
             instance_id=i.id, instance_name=i.name, gitlab_username=a.gitlab_username, scopes=a.scopes or [],

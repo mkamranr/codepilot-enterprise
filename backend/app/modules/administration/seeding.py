@@ -51,6 +51,12 @@ async def ensure_bootstrap(db: AsyncSession) -> Organization:
             db.add(Role(organization_id=org.id, name=name, display_name=spec["display_name"],
                         permissions=spec["permissions"], is_system=True))
 
+    await db.flush()
+    if settings.admin_password:
+        from app.modules.authentication.local_accounts import ensure_local_admin
+
+        await ensure_local_admin(db, org.id, settings.admin_username, settings.admin_password)
+
     for kind, model in (("workflow", WorkflowPolicy), ("security", SecurityPolicy)):
         exists = (await db.execute(select(Policy.id).where(
             Policy.organization_id == org.id, Policy.kind == kind, Policy.project_id.is_(None)))).first()

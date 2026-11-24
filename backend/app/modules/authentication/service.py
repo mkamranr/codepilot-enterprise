@@ -1,4 +1,4 @@
-"""Login with GitLab: begin (state + PKCE) and complete (code exchange, user sync, session)."""
+"""Login with GitLab (state + PKCE, code exchange, user sync, session) and local administrator login."""
 
 import uuid
 from dataclasses import dataclass
@@ -9,7 +9,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
 from app.core.encryption import get_cipher
-from app.core.exceptions import AuthenticationError, ConfigurationError, NotFoundError
+from app.core.exceptions import AuthenticationError, ConfigurationError, NotFoundError, ValidationError
+from app.core.passwords import hash_password, password_problem, verify_password
 from app.core.permissions import DEFAULT_ROLE_FOR_NEW_USERS
 from app.core.security import constant_time_equals, generate_token, hash_token, pkce_pair
 from app.database.models import GitLabAccount, GitLabInstance, OAuthState, Role, User
@@ -128,7 +129,7 @@ class AuthService:
         else:
             user = User(
                 organization_id=inst.organization_id,
-                username=profile["username"],
+                username=await self._free_username(inst.organization_id, profile["username"]),
                 role_id=(await self._role_for_new_user(inst.organization_id, profile["username"])).id,
             )
             self.db.add(user)
@@ -136,8 +137,9 @@ class AuthService:
             account = GitLabAccount(user_id=user.id, instance_id=inst.id, gitlab_user_id=int(profile["id"]),
                                     gitlab_username=profile["username"], connected_at=now, updated_at=now)
             self.db.add(account)
-        # identity synchronisation
-        user.username = profile["username"]
+        # identity synchronisation (keep the current name if the GitLab one is taken, e.g. by the local admin)
+        if user.username != profile["username"]:
+            user.username = await self._free_username(inst.organization_id, profile["username"], keep=user.username)
         user.full_name = profile.get("name")
         user.email = profile.get("email") or profile.get("public_email") or user.email
         user.avatar_url = profile.get("avatar_url")
@@ -151,6 +153,50 @@ class AuthService:
         account.updated_at = now
         await self.db.flush()
         return user, account
+
+    async def _free_username(self, org_id: uuid.UUID, wanted: str, keep: str | None = None) -> str:
+        taken = (await self.db.execute(select(User.id).where(
+            User.organization_id == org_id, func.lower(User.username) == wanted.lower()))).first()
+        if not taken:
+            return wanted
+        return keep or f"{wanted}.gitlab"
+
+    async def local_login(self, *, username: str, password: str, ip: str | None,
+                          user_agent: str | None, redirect_to: str | None = None) -> LoginResult:
+        user = (await self.db.execute(select(User).where(
+            func.lower(User.username) == username.strip().lower(), User.password_hash.is_not(None))
+        )).scalars().first()
+        if not verify_password(password, user.password_hash if user else None) or user is None:
+            await record_audit(self.db, action="auth.login_failed", org_id=user.organization_id if user else None,
+                               user_id=user.id if user else None, resource_type="session", ip_address=ip,
+                               metadata={"method": "local", "username": username[:100]})
+            raise AuthenticationError("Invalid username or password.", code="invalid_credentials")
+        if not user.is_active:
+            raise AuthenticationError("Your account has been disabled by an administrator.", code="account_disabled")
+        user.last_login_at = datetime.now(UTC)
+        session_token, csrf, sess = await SessionService(self.db).create(
+            user, gitlab_account_id=None, ip=ip, user_agent=user_agent)
+        await record_audit(self.db, action="auth.login", org_id=user.organization_id, user_id=user.id,
+                           resource_type="session", resource_id=sess.id, ip_address=ip, metadata={"method": "local"})
+        return LoginResult(user=user, session_token=session_token, csrf_token=csrf,
+                           redirect_to=_safe_redirect(redirect_to))
+
+    async def change_password(self, user: User, *, current_password: str, new_password: str,
+                              keep_session_id: uuid.UUID, ip: str | None) -> None:
+        if user.password_hash is None:
+            raise ValidationError("This account signs in with GitLab and has no password.", code="no_local_password")
+        if not verify_password(current_password, user.password_hash):
+            raise AuthenticationError("Current password is incorrect.", code="invalid_credentials")
+        problem = password_problem(new_password, user.username)
+        if problem:
+            raise ValidationError(problem, code="weak_password")
+        user.password_hash = hash_password(new_password)
+        # Sign out every other session of this account.
+        for sess in await SessionService(self.db).list_active(user.id):
+            if sess.id != keep_session_id:
+                sess.revoked_at = datetime.now(UTC)
+        await record_audit(self.db, action="auth.password_changed", org_id=user.organization_id, user_id=user.id,
+                           resource_type="user", resource_id=user.id, ip_address=ip)
 
     async def _role_for_new_user(self, org_id: uuid.UUID, username: str) -> Role:
         admins = {u.strip().lower() for u in get_settings().bootstrap_admin_usernames.split(",") if u.strip()}

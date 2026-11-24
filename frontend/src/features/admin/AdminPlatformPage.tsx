@@ -40,7 +40,8 @@ export function GitLabTab({ canManage, compact = false }: { canManage: boolean; 
               ? <span className="flex size-7 items-center justify-center rounded-full bg-success text-white"><CheckCircle2 className="size-4" /></span>
               : <XCircle className="size-6 text-muted-foreground" />}
             <div className="min-w-0">
-              <div className="font-semibold">{data.last_connection_check?.ok ? "Connected to GitLab" : "Connection not verified"}</div>
+              <div className="font-semibold">{data.last_connection_check?.ok ? "Connected to GitLab" : "Connection not verified"}
+                <span className={`ml-2 rounded-full px-2 py-0.5 text-xs font-medium ${data.enabled ? "bg-success/15 text-success" : "bg-muted text-muted-foreground"}`}>{data.enabled ? "Sign-in enabled" : "Sign-in disabled"}</span></div>
               <div className="truncate text-xs text-muted-foreground">Instance: <a href={data.base_url} target="_blank" rel="noreferrer" className="text-primary hover:underline">{data.base_url}</a>
                 {data.last_connection_check?.at ? ` · checked ${formatDateTime(String(data.last_connection_check.at))}` : ""}</div>
             </div>
@@ -57,6 +58,12 @@ export function GitLabTab({ canManage, compact = false }: { canManage: boolean; 
       {save.error && compact && <ErrorState error={save.error} />}
       {!compact && <Card>
         <CardBody className="grid gap-3 pt-5 sm:grid-cols-2">
+          <div className="sm:col-span-2 rounded-lg border bg-muted/40 px-4 py-3">
+            <Switch label="Enable GitLab sign-in" checked={form.enabled} disabled={!canManage} onChange={(v) => setForm({ ...form, enabled: v })}
+              description={form.enabled
+                ? (form.oauth_client_id && (data?.oauth_client_secret_set || form.oauth_client_secret) ? "Users see “Continue with GitLab” on the login page." : "Enter the OAuth application ID and secret below to show the GitLab button on the login page.")
+                : "GitLab sign-in and GitLab operations are off. Only the local administrator can sign in."} />
+          </div>
           <Field label="Display name"><Input disabled={!canManage} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></Field>
           <Field label="GitLab URL" required><Input disabled={!canManage} value={form.base_url} onChange={(e) => setForm({ ...form, base_url: e.target.value })} placeholder="https://gitlab.company.internal" /></Field>
           <Field label="OAuth application ID"><Input disabled={!canManage} value={form.oauth_client_id} onChange={(e) => setForm({ ...form, oauth_client_id: e.target.value })} className="font-mono" /></Field>
