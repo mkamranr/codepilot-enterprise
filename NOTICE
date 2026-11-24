@@ -1,0 +1,6 @@
+CodePilot Enterprise
+Copyright 2026 mkamranr
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+It includes third-party open-source components, each under its own license
+(see backend/uv.lock and frontend/package-lock.json for the full list).

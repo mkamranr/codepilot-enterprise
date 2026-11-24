@@ -21,6 +21,7 @@ using your own LLM, your own GitLab and your own infrastructure.
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)
 ![GitLab](https://img.shields.io/badge/GitLab-OAuth-FC6D26?logo=gitlab&logoColor=white)
 ![self-hosted](https://img.shields.io/badge/deployment-self--hosted-4f46e5)
+[![license](https://img.shields.io/badge/license-Apache%202.0-0A7BBB)](LICENSE)
 
 [Features](#features) · [How it works](#how-it-works) · [Screenshots](#screenshots) · [Architecture](#architecture) · [Quick start](#quick-start) · [Documentation](#documentation)
 
@@ -287,6 +288,10 @@ docs/             Deployment, operations and status documentation
 - [ ] Project dependencies inside sandboxes (derived images or internal package mirror)
 - [ ] Offline installation bundle for air-gapped networks
 - [ ] Multi-host sandbox pool
+
+## License
+
+CodePilot Enterprise is licensed under the [Apache License 2.0](LICENSE). See [NOTICE](NOTICE) for attribution.
 
 <div align="center">
 <br>
