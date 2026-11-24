@@ -24,7 +24,7 @@ Users' browsers must be able to reach the server on `HTTP_PORT` (default 80), or
 
 ### Install Docker, git and make (Ubuntu)
 ```bash
-sudo apt-get update && sudo apt-get install -y git make curl
+sudo apt-get update && sudo apt-get install -y git make curl python3 openssl
 curl -fsSL https://get.docker.com | sudo sh
 sudo usermod -aG docker $USER        # then log out and back in
 docker compose version               # must print v2.x
@@ -71,16 +71,33 @@ sudo chown 1000:1000 /srv/codepilot/execution
 ```
 
 ### 4.2 `.env`
+Create `.env` and write fresh random secrets into it (run once, from `/opt/codepilot`):
 ```bash
 cp .env.example .env
-python3 -c "import secrets; [print(n+'='+secrets.token_urlsafe(32)) for n in ('ENCRYPTION_KEY','SESSION_SECRET','POSTGRES_PASSWORD')]"
+chmod 600 .env                     # only your user can read the secrets
+for k in ENCRYPTION_KEY SESSION_SECRET POSTGRES_PASSWORD GRAFANA_ADMIN_PASSWORD; do
+  v=$(python3 -c "import secrets; print(secrets.token_urlsafe(32))")
+  sed -i "s|^$k=.*|$k=$v|" .env
+done
+grep -E '^(ENCRYPTION_KEY|SESSION_SECRET|POSTGRES_PASSWORD|GRAFANA_ADMIN_PASSWORD)=' .env   # each must have a value
 ```
-Paste the three generated values into `.env`, then set:
+Each value is 43 URL-safe characters (32 random bytes). Don't re-run the loop after the first start: a new `ENCRYPTION_KEY` makes stored secrets unreadable, and a new `POSTGRES_PASSWORD` no longer matches the existing database.
+
+| Secret | Used for | Requirement |
+|---|---|---|
+| `ENCRYPTION_KEY` | Encrypts GitLab tokens, the GitLab OAuth client secret and LLM API keys in the database | Required in production. **Back it up**: if it is lost, those secrets can't be decrypted and must be re-entered |
+| `SESSION_SECRET` | Signs session and CSRF cookies | At least 32 characters in production. Changing it signs everyone out |
+| `POSTGRES_PASSWORD` | The database password | Required by `docker-compose.yml`. Keep it URL-safe (the generated value is) |
+| `GRAFANA_ADMIN_PASSWORD` | Grafana `admin` login | Only used with the monitoring stack |
+| `ADMIN_PASSWORD` | The local administrator (below) | At least 12 characters; choose it yourself |
+
+With `APP_ENV=production`, the backend **refuses to start** if `ENCRYPTION_KEY` is missing, `SESSION_SECRET` is shorter than 32 characters, `ADMIN_PASSWORD` is shorter than 12, or `COOKIE_SECURE=false`. The error names the setting.
+
+Then edit `.env` (`nano .env`) and set:
 
 | Variable | Value |
 |---|---|
 | `APP_URL` | The exact URL users open, e.g. `https://codepilot.example.com` (no trailing slash) |
-| `ENCRYPTION_KEY`, `SESSION_SECRET`, `POSTGRES_PASSWORD` | generated above. **Back up `ENCRYPTION_KEY`**: without it, stored GitLab tokens and provider keys can't be decrypted |
 | `ADMIN_USERNAME` / `ADMIN_PASSWORD` | the local administrator for your first sign-in (password at least 12 characters). The account is created at startup; change the password later in the UI |
 | `BOOTSTRAP_ADMIN_USERNAMES` | optional: your GitLab username, e.g. `mkamranr`, so your GitLab login also becomes Super Admin. Otherwise the local admin assigns roles in Admin Settings → Users & Access |
 | `EXECUTION_DATA_HOST_DIR` | `/srv/codepilot/execution` (from 4.1) |
@@ -130,12 +147,19 @@ Startup order:
 Check it:
 ```bash
 docker compose ps                                       # all running; "migrate" exited (0)
-curl -s http://localhost:${HTTP_PORT:-80}/health
-curl -s http://localhost:${HTTP_PORT:-80}/api/v1/health/ready
+curl -s http://localhost:${HTTP_PORT:-80}/health        # through nginx: database, Redis, optional integrations
+docker compose exec backend python -c "import urllib.request;print(urllib.request.urlopen('http://127.0.0.1:8000/health/ready').read().decode())"
 ```
 If a service keeps restarting, run `docker compose logs <service>`. The usual cause is a startup refusal that names the missing or weak setting.
 
-To start the optional monitoring stack, run `docker compose --profile monitoring up -d`. Grafana runs on port 3000 and uses `GRAFANA_ADMIN_PASSWORD`.
+To start the optional monitoring stack, run `make monitoring` (= `docker compose --profile monitoring up -d`). Grafana runs on port 3000; sign in as `admin` with `GRAFANA_ADMIN_PASSWORD`.
+
+**Take a first backup** once everything is up, and check that it restores:
+```bash
+make backup                                           # prints the backup folder, e.g. /var/backups/codepilot/20261124-101500
+make restore-verify FROM=/var/backups/codepilot/<folder>   # restores into a scratch database; the live system is untouched
+```
+Copy the backup folder (it includes `.env`) off the server. Schedule nightly backups with cron as described in [OPERATIONS.md](OPERATIONS.md) section 3.
 
 ---
 
@@ -204,6 +228,8 @@ Review these once, then whenever your policies change. Every change is versioned
 ---
 
 ## 7. Run a task and watch the progress
+
+For the first task, pick a small repository whose tests need **no extra packages** (for example plain `pytest` or `node --test`). Sandboxes have no network, so dependencies can't be installed during the test run; for projects that need them, see 6.5 step 6.
 
 1. **Projects → New Project:** pick a GitLab repository where you have Developer access or higher.
 2. Open the project, then either:
@@ -285,3 +311,11 @@ cannot be decrypted.
 | Indexing shows "Semantic search off" | No embedding model is assigned (Admin Settings → Configuration → Repository Indexing), or the selected model doesn't serve `/v1/embeddings`. Keyword/symbol search still works |
 | Index run failed: "No connected GitLab account" | Index runs use the requesting user's GitLab token. The local administrator has none, so sign in with GitLab to index |
 | Push or MR rejected (403) | The signed-in user needs Developer access or higher, and the target branch must not be protected against them |
+
+### Asking for help
+If something doesn't work, collect:
+```bash
+docker compose ps
+docker compose logs <service> --tail 100      # backend, worker, sandbox-worker, migrate or nginx
+```
+plus what you clicked and the exact error message (or the task id from Task Details). **Never share `.env`, keys, tokens or passwords**; the logs redact secrets, but check before you send them.
