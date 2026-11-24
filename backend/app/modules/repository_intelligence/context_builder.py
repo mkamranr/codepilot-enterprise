@@ -1,8 +1,10 @@
 """Builds bounded repository context for agents (spec §9.4). Never sends whole repositories to the LLM.
 
-Retrieval is hybrid keyword + symbol + path-hint scoring over the task workspace (always the actual
-working-tree version, so context is verified against the active commit). Semantic (Qdrant) retrieval
-plugs in behind the same interface in a later release.
+Retrieval combines (1) explicit path hints from earlier agents, (2) ranked candidates from the persistent
+repository index (hybrid semantic + keyword search, plus import neighbours) and (3) keyword + symbol scoring over
+the task workspace. File content always comes from the task workspace - the actual commit being modified - and
+index candidates are checked against it: files that no longer exist are dropped, changed files are flagged
+(spec §9.3: "retrieved context must always be checked against the actual repository version").
 """
 
 import re
@@ -11,7 +13,7 @@ from dataclasses import dataclass, field
 
 from app.modules.repository_intelligence.file_scanner import ScannedFile, scan
 from app.modules.repository_intelligence.symbol_extractor import extract
-from app.modules.repository_intelligence.workspace import Workspace
+from app.modules.repository_intelligence.workspace import Workspace, sha256
 
 STOPWORDS = {"the", "and", "for", "with", "that", "this", "from", "when", "into", "should", "would", "could",
              "issue", "bug", "fix", "add", "are", "not", "but", "have", "has", "was", "were", "will", "can",
@@ -83,9 +85,17 @@ def snapshot(ws: Workspace, max_manifest_chars: int = 4000, max_symbol_files: in
                               manifests=manifests, symbols=symbols, test_files=[f.path for f in files if f.is_test])
 
 
+@dataclass
+class IndexCandidate:
+    path: str
+    content_hash: str | None  # hash recorded by the index (None: hash unknown)
+    reason: str
+
+
 def build_context(ws: Workspace, *, query_texts: list[str], hint_files: list[str] | None = None,
                   token_budget: int = 12000, max_file_tokens: int = 4000,
-                  snap: RepositorySnapshot | None = None) -> list[ContextFile]:
+                  snap: RepositorySnapshot | None = None,
+                  index_candidates: list[IndexCandidate] | None = None) -> list[ContextFile]:
     snap = snap or snapshot(ws)
     terms = terms_from(*query_texts)
     hints = [h.strip().lstrip("/") for h in (hint_files or []) if h and h.strip()]
@@ -94,8 +104,17 @@ def build_context(ws: Workspace, *, query_texts: list[str], hint_files: list[str
     for path in hints:
         if path in known:
             scored.append((1000.0, path, "referenced by analysis"))
+    taken = set(hints)
+    for rank, cand in enumerate(index_candidates or []):
+        if cand.path in taken or cand.path not in known:
+            continue  # not in this workspace (deleted/excluded since indexing) -> never sent
+        current = sha256(ws.read(cand.path))
+        verified = cand.content_hash is None or cand.content_hash == current
+        reason = cand.reason if verified else f"{cand.reason}; changed since indexing, current version used"
+        scored.append((500.0 - rank, cand.path, reason))
+        taken.add(cand.path)
     for f in snap.files:
-        if f.path in hints or f.language in (None, "json", "markdown") and not f.is_manifest:
+        if f.path in taken or f.language in (None, "json", "markdown") and not f.is_manifest:
             continue
         content = (ws.read(f.path) or "").lower()
         if not content:

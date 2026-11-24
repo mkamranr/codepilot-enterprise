@@ -24,6 +24,8 @@ const SCREENS = [
   ["reports", "/reports"],
   ["tasks", "/tasks"],
   ["approvals", "/approvals"],
+  ["code-intelligence", "/projects/42?tab=intelligence", async (page) => { await page.getByLabel("Search code").fill("where are discounts applied to orders?"); await page.getByRole("button", { name: "Search", exact: true }).click(); await page.getByText("services/orders/pricing.py:42-61").waitFor(); await page.getByRole("button", { name: "Dependencies" }).first().click(); await page.getByText("Imported by").waitFor(); }],
+  ["admin-indexing", "/admin/configuration?tab=indexing"],
   ["new-project", "/projects", async (page) => { await page.getByRole("button", { name: "New Project" }).click(); const d = page.getByRole("dialog"); await d.getByText("acme/recommendation").waitFor(); await d.getByText("acme/ecommerce").first().click(); }],
 ];
 
@@ -53,7 +55,7 @@ for (const [name, path, act] of SCREENS) {
   await page.goto(BASE + path, { waitUntil: "networkidle" });
   await page.waitForTimeout(600);
   if (act) { await act(page); await page.waitForTimeout(500); }
-  await page.screenshot({ path: `${OUT}/${name}.png`, fullPage: !act });
+  await page.screenshot({ path: `${OUT}/${name}.png`, fullPage: !act || name === "code-intelligence" });
   console.log(`${name.padEnd(22)} ${errors.length ? "ERRORS: " + errors.join(" | ") : "ok"}`);
   await page.close();
 }

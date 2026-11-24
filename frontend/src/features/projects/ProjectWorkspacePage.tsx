@@ -11,6 +11,7 @@ import { Input, Select } from "@/components/ui/form";
 import { GitLabMark, PROJECT_STATUS, Pill, ProgressLine, ProjectIcon, Ring } from "@/components/ui/visuals";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { CreateTaskDialog } from "@/features/tasks/CreateTaskDialog";
+import { CodeIntelligenceTab } from "./CodeIntelligenceTab";
 import { StatusBadge } from "@/features/tasks/components";
 import { usePermissions } from "@/hooks/useAuth";
 import { get } from "@/lib/api";
@@ -159,6 +160,7 @@ export function ProjectWorkspacePage() {
           <TabsTrigger value="mrs">Merge Requests</TabsTrigger>
           <TabsTrigger value="issues">Issues</TabsTrigger>
           <TabsTrigger value="repository">Repository</TabsTrigger>
+          <TabsTrigger value="intelligence">Code Intelligence</TabsTrigger>
           <TabsTrigger value="branches">Branches</TabsTrigger>
         </TabsList>
         <TabsContent value="overview" className="space-y-6">
@@ -249,6 +251,7 @@ export function ProjectWorkspacePage() {
           </Card>
         </TabsContent>
         <TabsContent value="repository"><RepositoryBrowser project={project} /></TabsContent>
+        <TabsContent value="intelligence"><CodeIntelligenceTab project={project} /></TabsContent>
         <TabsContent value="issues"><IssuesTab project={project} /></TabsContent>
         <TabsContent value="branches">
           <Card>

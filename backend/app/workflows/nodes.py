@@ -117,6 +117,19 @@ class WorkflowNodes:
     async def _workspace(self, state) -> Workspace:
         return Workspace(state["task_id"], await self._security(state))
 
+    async def _index_candidates(self, state, texts: list[str], seeds: list[str] | None = None) -> list:
+        """Candidates from the persistent repository index of the task's base branch (if indexed)."""
+        from app.modules.repository_intelligence.search import index_candidates
+
+        try:
+            async with self.sf() as db:
+                return await index_candidates(db, org_id=uuid.UUID(state["org_id"]),
+                                              project_id=uuid.UUID(state["project_id"]), branch=state["base_branch"],
+                                              query_texts=texts, seed_paths=seeds)
+        except Exception as exc:  # noqa: BLE001 - the index is an accelerator, never a hard dependency
+            log.warning("Repository index lookup failed: %s", exc)
+            return []
+
     async def _context_budget(self, state, agent_name: str, share: float = 0.45) -> int:
         async with self.sf() as db:
             runtime = await AgentRuntimeResolver(db).resolve(uuid.UUID(state["org_id"]), agent_name)
@@ -213,7 +226,8 @@ class WorkflowNodes:
         if issue:
             texts += [issue["title"], issue["description"]]
         budget = await self._context_budget(state, "issue_investigator")
-        files = build_context(ws, query_texts=texts, token_budget=budget)
+        files = build_context(ws, query_texts=texts, token_budget=budget,
+                              index_candidates=await self._index_candidates(state, texts))
         async with self._task(state) as (db, task, ev):
             inp = {"task_type": state["task_type"], "title": state["task_title"],
                    "description": state["task_description"], "expected_outcome": task.expected_outcome,
@@ -230,9 +244,11 @@ class WorkflowNodes:
         await self._begin(state, Stage.ARCHITECTURE, TaskStatus.ANALYZING, "architecture_agent")
         ws = await self._workspace(state)
         ia = state["issue_analysis"]
-        files = build_context(ws, query_texts=[state["task_title"], ia.get("problem_statement", "")],
-                              hint_files=ia.get("related_files", []),
-                              token_budget=await self._context_budget(state, "architecture_agent"))
+        texts = [state["task_title"], ia.get("problem_statement", "")]
+        files = build_context(ws, query_texts=texts, hint_files=ia.get("related_files", []),
+                              token_budget=await self._context_budget(state, "architecture_agent"),
+                              index_candidates=await self._index_candidates(state, texts,
+                                                                            ia.get("related_files", [])))
         out = await ArchitectureAgent().run(self._ctx(state, Stage.ARCHITECTURE), {
             "title": state["task_title"], "task_type": state["task_type"],
             "repository_analysis": state["repository_context"], "issue_analysis": ia,
@@ -249,8 +265,10 @@ class WorkflowNodes:
         arch = state["architecture_analysis"]
         hints = list(dict.fromkeys(arch.get("files_likely_to_change", []) +
                                    state["issue_analysis"].get("related_files", [])))
-        files = build_context(ws, query_texts=[state["task_title"], arch.get("proposed_solution", "")],
-                              hint_files=hints, token_budget=await self._context_budget(state, "planning_agent", 0.35))
+        texts = [state["task_title"], arch.get("proposed_solution", "")]
+        files = build_context(ws, query_texts=texts, hint_files=hints,
+                              token_budget=await self._context_budget(state, "planning_agent", 0.35),
+                              index_candidates=await self._index_candidates(state, texts, hints))
         async with self._task(state) as (db, task, ev):
             inp = {"title": state["task_title"], "task_type": state["task_type"],
                    "acceptance_criteria": task.acceptance_criteria, "additional_instructions":

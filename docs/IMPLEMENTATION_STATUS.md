@@ -1,6 +1,6 @@
 # Implementation status
 
-_Last updated: 2026-11-23 (Round 1 - vertical slice)_
+_Last updated: 2026-11-24 (Round 2 - Phase 4 repository intelligence)_
 
 Round 1 delivers Phase 0 plus a thin but real path through Phases 1-6 of the roadmap (spec §23). An engineer can sign in with GitLab, pick an issue, and watch agents analyse, plan, code, test and review. They approve at each gate and get a merge request. The five architectural decisions are in place throughout:
 
@@ -12,7 +12,83 @@ Round 1 delivers Phase 0 plus a thin but real path through Phases 1-6 of the roa
 | Isolated execution | `modules/execution/{docker_executor,command_validator}.py`, `workers/sandbox_worker.py` | Container-spec assertions (network none, read-only, UID 1000, cap_drop ALL, no-new-privileges, pids/mem/cpu); command allowlist; symlink escape hardening |
 | Configuration-driven AI | `modules/ai_providers/{model_registry,openai_compatible}.py`, Admin → AI & Agents | Test changes the model and prompt mid-task; the next node uses the new config with no restart |
 
-## Phase report (spec §28.6)
+## Phase report - Round 2: Phase 4 repository intelligence (spec §9, §16.5, §28.6)
+
+```text
+PHASE: Phase 4 - Repository Intelligence (depth)
+STATUS: Complete. Verified locally without Docker (embedded Postgres, embedded Qdrant, mocked GitLab and
+embedding endpoint); real Qdrant server, real GitLab and a real embedding model are unverified here.
+
+IMPLEMENTED:
+- Persistent index per (project, branch): files (language, role, hash, imports, facts), Tree-sitter symbols,
+  syntax-aware chunks (function/class/method boundaries, large classes split per method, overlapping windows for
+  text files, size caps) with Postgres full-text search, and resolved import dependencies (python, js/ts incl.
+  @/ aliases, java, go; others recorded as external).
+- Incremental indexing: content hashes per file; unchanged files are skipped, changed/added files are re-parsed,
+  re-chunked and re-embedded, removed files are dropped from Postgres and Qdrant. Same commit + same embedding
+  model = "up to date" in one GitLab call. Full rebuild on demand or when the embedding model changes.
+- Exclusions: .gitignore, .dockerignore, default dependency/build folders, binaries, security-policy sensitive
+  files and size limits, plus admin-configured patterns.
+- Qdrant semantic index: one collection per embedding dimension, spec §9.3 payload (project_id, repository_id,
+  branch, file_path, language, symbol_name, chunk_type, commit_sha, content_hash, visibility, organization_id),
+  every query filtered by organization + project + branch. Embeddings via the OpenAI-compatible /v1/embeddings
+  endpoint of an admin-assigned model profile (configuration-driven; no model names in code).
+- Hybrid retrieval: Reciprocal Rank Fusion of keyword (ts_rank_cd) and semantic results with a symbol boost;
+  plus exact substring, symbol lookup, file lookup and dependency lookup (imports / imported-by / external).
+  Without an embedding model, hybrid = keyword + symbol and the UI says why semantic search is off.
+- Agents: issue investigation, architecture and planning receive index candidates (hybrid hits + import
+  neighbours). Content always comes from the task workspace; candidates missing there are dropped and changed
+  ones are flagged (retrieved context verified against the active commit).
+- Repository summary from the index: languages and lines, file roles, frameworks (from manifests), API endpoints
+  (FastAPI/Flask/Express/Spring/ASP.NET patterns), data models, tests, dependency counts.
+- Per-user OAuth preserved: an index run downloads with the requesting user's token; automatic refreshes run as
+  the user who last indexed the branch; every read endpoint re-checks the caller's GitLab access.
+- Worker queue "indexing" (workflow worker container), beat job maintenance.refresh_indexes (auto-refresh
+  interval set by admins; failed automatic runs are not retried in a loop), stale-run detection.
+- Admin Settings → Configuration → Repository Indexing: enable, embedding model, batch size, chunk size/overlap,
+  max files, extra exclusions, auto-refresh interval (versioned + audited like other config).
+- UI: Project → Code Intelligence tab (index status with live progress, branch picker, update/full rebuild,
+  search with six modes and line-numbered snippets, dependency panel, repository summary, index history).
+
+DATABASE CHANGES:
+- 0002_local_accounts: users.password_hash (local administrator sign-in).
+- 0003_repository_index: repository_files, repository_symbols, repository_chunks (generated tsvector + GIN),
+  repository_dependencies; repository_indexes gains mode, trigger, triggered_by_id, previous_commit_sha,
+  chunk_count, embedding_model, stats.
+
+API ENDPOINTS:
+- POST /projects/{id}/index, GET /projects/{id}/index/status, GET /projects/{id}/index/history,
+  POST /projects/{id}/search (hybrid|semantic|keyword|exact|symbol|file), GET /projects/{id}/symbols,
+  GET /projects/{id}/dependencies, GET /projects/{id}/repository-summary (index summary + agent analysis).
+- GET/PUT /admin/indexing.
+- Auth (Round 1.5): POST /auth/local/login, POST /auth/password, GET /auth/options.
+
+TESTS:
+- Unit: chunk boundaries / method splitting / windows / caps, identifier splitting, endpoint + model facts and
+  roles, dependency resolution for python/ts/java/go, embeddings client.
+- Integration (real Postgres, embedded Qdrant, respx GitLab + embeddings): full index with exclusions, payload
+  metadata and all search modes; incremental update (changed/added/removed counts, only changed chunks embedded,
+  stale vectors deleted, up-to-date short-circuit, full rebuild); no embedding model and embedding outage
+  (index completes, keyword search works); concurrent-run 409, failed branch, stale run recovery; admin
+  settings validation; exclude patterns and disabled indexing; agent context verification against a newer
+  workspace; auto-refresh scheduling as the last user.
+- Frontend: Code Intelligence tab (index request, search modes, semantic disabled state).
+
+TEST RESULTS (2026-11-24, Windows 10, Python 3.12, Node 20.18):
+- backend: 125 passed, 1 skipped; ruff clean.
+- frontend: 15 passed; tsc strict clean; eslint clean; production build OK; air-gap check passed.
+- contract: 92 frontend API calls checked against OpenAPI, 0 missing.
+
+KNOWN LIMITATIONS:
+- Each incremental run downloads the branch archive and hashes files (only changed files are processed);
+  using GitLab's compare API to fetch only changed files is a later optimisation for very large repositories.
+- Dependency resolution is heuristic (no build-tool module resolution; C# usings are recorded as external).
+- commit_sha in a vector payload is the commit at which that chunk was last (re)embedded; content_hash is the
+  authoritative freshness check.
+- Unverified here: Qdrant server, real embedding model quality, very large repositories.
+```
+
+## Phase report - Round 1 (spec §28.6)
 
 ```text
 PHASE: Round 1 - vertical slice (Phase 0 + thin Phases 1-6)
@@ -121,9 +197,9 @@ KNOWN LIMITATIONS:
 - Frontend tests mock fetch/EventSource; there is no browser E2E suite yet (Playwright planned).
 
 NEXT PHASE:
-- Validate in the air-gapped environment: record_gitlab_fixtures.py, llm_smoke.py, docker compose up, one
-  supervised task end to end on a test project; fold any API shape differences back into fixtures.
-- Phase 4 depth: Qdrant semantic indexing (incremental, per-commit), index history, symbols endpoint.
+- Validate on the connected test server: docker compose up, GitLab OAuth, llm_smoke.py, index a real project
+  with an embedding model, one supervised task end to end; fold any API shape differences back into fixtures.
+- (Done in Round 2) Phase 4 depth: semantic indexing, incremental runs, index history, symbols endpoint.
 - Phase 7: admin hardening (role editor UX, session policies, audit export), security test suite.
 - Phase 8: analytics, backup/restore runbook, Playwright E2E, AI evaluation harness, multi-host sandbox pool.
 ```

@@ -212,6 +212,36 @@ class OpenAICompatibleClient:
                           model=params.model, duration_ms=int((time.perf_counter() - start) * 1000),
                           attempts=len(usage.calls))
 
+    async def embed(self, model: str, texts: list[str], *, max_retries: int = 2) -> tuple[list[list[float]], int]:
+        """Embeddings via the OpenAI-compatible ``/v1/embeddings`` endpoint (vLLM serves embedding models)."""
+        attempt = 0
+        while True:
+            attempt += 1
+            self._check_breaker()
+            try:
+                resp = await self._client.embeddings.create(model=model, input=texts)
+            except RETRYABLE as exc:
+                self._record(False)
+                if attempt > max_retries:
+                    raise LLMProviderError(f"Embedding request failed after {attempt} attempts: "
+                                           f"{type(exc).__name__}", retryable=True) from exc
+                await asyncio.sleep(min(20.0, 1.0 * 2 ** (attempt - 1)) + random.random() * 0.3)  # noqa: S311
+                continue
+            except openai.BadRequestError as exc:
+                self._record(True)
+                raise LLMProviderError(f"Embedding request rejected: {exc.message}"[:500],
+                                       code="llm_bad_request") from exc
+            except openai.APIStatusError as exc:
+                self._record(False)
+                raise LLMProviderError(f"Embedding endpoint returned HTTP {exc.status_code}", code="llm_http_error",
+                                       retryable=exc.status_code >= 500) from exc
+            self._record(True)
+            vectors = [d.embedding for d in sorted(resp.data, key=lambda d: d.index)]
+            if len(vectors) != len(texts) or not all(vectors):
+                raise LLMProviderError("Embedding endpoint returned an unexpected number of vectors.",
+                                       code="llm_invalid_output")
+            return vectors, (resp.usage.prompt_tokens if resp.usage else 0) or 0
+
     async def list_models(self) -> list[str]:
         try:
             page = await self._client.models.list()

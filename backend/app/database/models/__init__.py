@@ -18,6 +18,12 @@ from app.database.models.gitlab import (
     UserProjectPreference,
 )
 from app.database.models.identity import OAuthState, Organization, Role, User, UserSession
+from app.database.models.repository import (
+    RepositoryChunk,
+    RepositoryDependency,
+    RepositoryFile,
+    RepositorySymbol,
+)
 from app.database.models.task import (
     AgentExecution,
     CodeChange,
@@ -52,7 +58,11 @@ __all__ = [
     "Project",
     "ProjectAccess",
     "PromptVersion",
+    "RepositoryChunk",
+    "RepositoryDependency",
+    "RepositoryFile",
     "RepositoryIndex",
+    "RepositorySymbol",
     "ReviewFinding",
     "Role",
     "SystemSettings",

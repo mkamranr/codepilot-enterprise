@@ -8,6 +8,8 @@ class WorkflowDispatcher(Protocol):
 
     def resume(self, task_id: str, resume: dict[str, Any] | None) -> None: ...
 
+    def index(self, index_id: str) -> None: ...
+
 
 class CeleryDispatcher:
     def start(self, task_id: str) -> None:
@@ -19,6 +21,11 @@ class CeleryDispatcher:
         from app.workers.celery_app import celery_app
 
         celery_app.send_task("workflows.run", args=[task_id, resume], queue="workflows")
+
+    def index(self, index_id: str) -> None:
+        from app.workers.celery_app import celery_app
+
+        celery_app.send_task("indexing.run", args=[index_id], queue="indexing")
 
 
 class RecordingDispatcher:
@@ -32,3 +39,6 @@ class RecordingDispatcher:
 
     def resume(self, task_id: str, resume: dict[str, Any] | None) -> None:
         self.calls.append(("resume", task_id, resume))
+
+    def index(self, index_id: str) -> None:
+        self.calls.append(("index", index_id, None))

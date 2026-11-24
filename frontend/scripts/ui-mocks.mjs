@@ -97,6 +97,27 @@ const task = {
 
 const page = (items) => ({ items, total: items.length, page: 1, per_page: 50, next_page: null });
 
+
+const indexRun = (o) => ({ id: "r1", branch: "main", status: "completed", mode: "incremental", trigger: "manual", commit_sha: "9f2c1ab77d0e4c55", previous_commit_sha: "41d0c2e8aa", file_count: 1284, symbol_count: 9312, chunk_count: 15840, embedding_model: "Code embeddings (bge-m3)", error: null, stats: { files_added: 3, files_changed: 11, files_removed: 1, files_unchanged: 1269, chunks_embedded: 96, duration_ms: 18400, status: "ready" }, triggered_by: "sjohnson", created_at: ago(42), started_at: ago(42), completed_at: ago(41), ...o });
+const indexStatus = { available: true, enabled: true, branch: "main", indexed_branches: ["main", "develop"], semantic: { enabled: true, model: "Code embeddings (bge-m3)", reason: null }, auto_refresh_minutes: 30, current: null, latest: indexRun({}), indexed: indexRun({}) };
+const indexHistory = { items: [indexRun({}), indexRun({ id: "r2", status: "up_to_date", trigger: "auto", stats: { duration_ms: 0, chunks_embedded: 0 }, created_at: ago(72), completed_at: ago(72) }), indexRun({ id: "r3", mode: "full", commit_sha: "41d0c2e8aa", stats: { files_added: 1281, files_changed: 0, files_removed: 0, chunks_embedded: 15790, duration_ms: 412000 }, created_at: ago(3 * 1440), completed_at: ago(3 * 1440 - 7) })] };
+const searchResult = { branch: "main", commit_sha: "9f2c1ab77d0e4c55", indexed_at: ago(41), mode: "hybrid", semantic_enabled: true, items: [
+  { path: "services/orders/pricing.py", start_line: 42, end_line: 61, language: "python", chunk_type: "function", symbol_name: "apply_order_discount", score: 0.032, sources: ["keyword", "semantic", "symbol"], kind: "chunk", snippet_start_line: 42,
+    snippet: "def apply_order_discount(order: Order, code: str) -> Money:\n    \"\"\"Apply a promotion code to an order total.\"\"\"\n    promo = promotions.lookup(code)\n    if promo is None or promo.expired:\n        raise InvalidPromotion(code)\n    discount = promo.amount_for(order.subtotal)\n    return max(order.subtotal - discount, Money.zero(order.currency))" },
+  { path: "services/orders/api/routes.py", start_line: 88, end_line: 104, language: "python", chunk_type: "function", symbol_name: "post_discount", score: 0.029, sources: ["semantic"], kind: "chunk", snippet_start_line: 88,
+    snippet: "@router.post(\"/orders/{order_id}/discount\")\nasync def post_discount(order_id: UUID, body: DiscountIn, svc: OrderService = Depends()):\n    order = await svc.get(order_id)\n    total = apply_order_discount(order, body.code)\n    return {\"order_id\": order_id, \"total\": total}" },
+  { path: "web/src/checkout/usePromo.ts", start_line: 12, end_line: 30, language: "typescript", chunk_type: "function", symbol_name: "usePromo", score: 0.016, sources: ["keyword"], kind: "chunk", snippet_start_line: 12,
+    snippet: "export function usePromo(orderId: string) {\n  return useMutation({\n    mutationFn: (code: string) => api.post(`/orders/${orderId}/discount`, { code }),\n  });\n}" },
+] };
+const repoSummary = { available: true, branch: "main", message: null, analysis: null, index: { commit_sha: "9f2c1ab77d0e4c55", completed_at: ago(41), summary: {
+  files: 1284, symbols: 9312, chunks: 15840, languages: [{ language: "python", files: 612, lines: 88210 }, { language: "typescript", files: 402, lines: 51200 }, { language: "tsx", files: 188, lines: 30110 }, { language: "go", files: 41, lines: 6020 }],
+  roles: { source: 720, test: 296, api: 64, model: 58, config: 92, docs: 36, build: 18 }, symbol_kinds: { function: 5120, class: 1410, method: 2782 }, top_directories: {},
+  frameworks: ["FastAPI", "SQLAlchemy", "pytest", "React", "Vite", "Vitest"], manifests: [], test_files: 296, dependencies: { internal: 3410, external: 1288 },
+  api_endpoints: { count: 87, items: [{ method: "GET", path: "/orders/{order_id}", line: 31, file: "services/orders/api/routes.py" }, { method: "POST", path: "/orders/{order_id}/discount", line: 88, file: "services/orders/api/routes.py" }, { method: "PUT", path: "/carts/{cart_id}/items", line: 54, file: "services/cart/api.py" }, { method: "DELETE", path: "/carts/{cart_id}", line: 102, file: "services/cart/api.py" }] },
+  data_models: { count: 58, items: ["Order", "OrderLine", "Promotion", "Customer", "Cart", "Invoice", "Payment", "Shipment"].map((name, i) => ({ name, line: 10 + i, file: "services/orders/models.py" })) },
+} } };
+const deps = { branch: "main", commit_sha: "9f2c1ab77d0e4c55", path: "services/orders/pricing.py", imports: [{ module: "services.promotions", path: "services/promotions/__init__.py" }, { module: ".money", path: "services/orders/money.py" }], external: ["pydantic", "structlog"], imported_by: ["services/orders/api/routes.py", "services/orders/service.py", "tests/orders/test_pricing.py"] };
+
 export const routes = [
   [/^GET \/auth\/me$/, me],
   [/^GET \/notifications$/, { unread: 2, items: [{ id: "n1", type: "approval", title: "Plan awaiting your approval", body: "Fix API response format for orders", link: "/tasks/t3", read: false, created_at: ago(40) }] }],
@@ -131,5 +152,12 @@ export const routes = [
   [/^GET \/approvals$/, [approval]],
   [/^GET \/policies\/effective$/, { workflow: { mandatory: ["require_mr_approval"], max_coding_iterations: 3, allowed_execution_modes: ["assisted", "supervised"], default_execution_mode: "supervised", branch_prefix: "ai-agent/" }, available_execution_modes: ["assisted", "supervised"], locked: ["require_mr_approval"], security: { protected_branch_patterns: ["main"], network_access_policy: "deny" } }],
   [/^GET \/admin\/gitlab$/, { id: "i1", name: "Acme GitLab", base_url: "https://gitlab.acme.com", api_url: null, oauth_client_id: "abc123", oauth_client_secret_set: true, oauth_scopes: ["api", "read_user"], redirect_uri: null, effective_redirect_uri: "https://codepilot.acme.com/api/v1/auth/gitlab/callback", api_timeout_seconds: 30, connect_timeout_seconds: 10, ssl_verify: true, ca_cert_configured: false, proxy_url: null, enabled: true, last_connection_check: { ok: true, at: ago(30) } }],
+  [/^GET \/projects\/[^/]+\/index\/status$/, indexStatus],
+  [/^GET \/projects\/[^/]+\/index\/history$/, indexHistory],
+  [/^POST \/projects\/[^/]+\/search$/, searchResult],
+  [/^GET \/projects\/[^/]+\/repository-summary$/, repoSummary],
+  [/^GET \/projects\/[^/]+\/dependencies$/, deps],
+  [/^GET \/admin\/ai\/models$/, [{ id: "m1", provider_id: "pv1", provider_name: "vLLM", name: "Qwen coder", model_identifier: "qwen2.5-coder-32b", enabled: true }, { id: "m2", provider_id: "pv1", provider_name: "vLLM", name: "Code embeddings", model_identifier: "bge-m3", enabled: true }]],
+  [/^GET \/admin\/indexing$/, { enabled: true, embedding_model_profile_id: "m2", embedding_batch_size: 32, chunk_max_lines: 120, chunk_overlap_lines: 10, max_files: 20000, exclude_patterns: ["docs/generated/"], auto_refresh_minutes: 30 }],
   [/^GET \/admin\/system-health$/, { status: "ok", required: [{ name: "database", status: "ok", latency_ms: 2.1 }, { name: "redis", status: "ok", latency_ms: 0.8 }], optional: [{ name: "qdrant", status: "ok", latency_ms: 3.2 }, { name: "llm:vLLM", status: "ok", latency_ms: 41 }], workers: { running_tasks: 4, stalled_tasks: 0, failed_tasks: 6 } }],
 ];

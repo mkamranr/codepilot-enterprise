@@ -36,3 +36,32 @@ def recover_stalled() -> list[str]:
         celery_app.send_task("workflows.run", args=[task_id, None], queue="workflows")
         log.warning("Re-enqueued stalled task", extra={"task_id": task_id})
     return ids
+
+
+async def enqueue_index_refreshes(sf) -> list[str]:
+    """Create automatic incremental index runs that are due; returns the new run ids."""
+    from app.database.models import Project, User
+    from app.modules.repository_intelligence.service import due_for_refresh, request_index
+
+    created: list[str] = []
+    async with sf() as db:
+        for project_id, branch, user_id in await due_for_refresh(db):
+            project, user = await db.get(Project, project_id), await db.get(User, user_id)
+            if project is None or user is None or not user.is_active:
+                continue
+            try:
+                run = await request_index(db, project=project, user=user, branch=branch, trigger="auto")
+            except Exception as exc:  # noqa: BLE001 - one project must not block the others
+                log.info("Skipped index refresh", extra={"project_id": str(project_id), "reason": str(exc)})
+                continue
+            created.append(str(run.id))
+        await db.commit()
+    return created
+
+
+@celery_app.task(name="maintenance.refresh_indexes")
+def refresh_indexes() -> list[str]:
+    ids = run_job(enqueue_index_refreshes)
+    for index_id in ids:
+        celery_app.send_task("indexing.run", args=[index_id], queue="indexing")
+    return ids

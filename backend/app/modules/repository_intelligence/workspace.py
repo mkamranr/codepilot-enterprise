@@ -55,28 +55,7 @@ class Workspace:
         """Safely extract a GitLab ``archive.tar.gz`` (single top-level folder) into base/ and work/."""
         if self.root.exists():
             shutil.rmtree(self.root)
-        self.base.mkdir(parents=True)
-        count = 0
-        max_bytes = self.security.max_file_size_kb * 1024 * 4
-        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
-            for member in tar:
-                if not member.isfile():
-                    continue  # skip symlinks, hardlinks, devices, dirs (created implicitly)
-                parts = PurePosixPath(member.name).parts[1:]
-                if not parts or any(p in ("..", "") or p.startswith("/") for p in parts) or parts[0] == ".git":
-                    continue
-                if member.size > max_bytes:
-                    continue
-                count += 1
-                if count > MAX_EXTRACT_FILES:
-                    raise ValidationError("Repository contains too many files.", code="repository_too_large")
-                target = self.base.joinpath(*parts)
-                if not target.resolve().is_relative_to(self.base.resolve()):
-                    continue
-                target.parent.mkdir(parents=True, exist_ok=True)
-                src = tar.extractfile(member)
-                if src is not None:
-                    target.write_bytes(src.read())
+        count = safe_extract(data, self.base, self.security)
         shutil.copytree(self.base, self.work)
         return count
 
@@ -166,6 +145,34 @@ class Workspace:
             dels = sum(1 for line in diff_lines if line.startswith("-") and not line.startswith("---"))
             out.append(FileChange(rel, kind, old, new, "".join(diff_lines), adds, dels))
         return out
+
+
+def safe_extract(data: bytes, dest: Path, security: SecurityPolicy) -> int:
+    """Extract a GitLab archive (single top-level folder) into ``dest``: regular files only, no path escapes,
+    no .git, per-file size cap, file-count cap."""
+    dest.mkdir(parents=True, exist_ok=True)
+    count = 0
+    max_bytes = security.max_file_size_kb * 1024 * 4
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
+        for member in tar:
+            if not member.isfile():
+                continue  # skip symlinks, hardlinks, devices, dirs (created implicitly)
+            parts = PurePosixPath(member.name).parts[1:]
+            if not parts or any(p in ("..", "") or p.startswith("/") for p in parts) or parts[0] == ".git":
+                continue
+            if member.size > max_bytes:
+                continue
+            count += 1
+            if count > MAX_EXTRACT_FILES:
+                raise ValidationError("Repository contains too many files.", code="repository_too_large")
+            target = dest.joinpath(*parts)
+            if not target.resolve().is_relative_to(dest.resolve()):
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            src = tar.extractfile(member)
+            if src is not None:
+                target.write_bytes(src.read())
+    return count
 
 
 def _read_text(p: Path) -> str | None:

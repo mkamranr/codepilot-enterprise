@@ -101,3 +101,11 @@ class RepositoryIndex(UUIDPk, Timestamps, Base):
     error: Mapped[str | None] = mapped_column(Text)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # One row per index run (history). status: pending|running|completed|up_to_date|failed
+    mode: Mapped[str] = mapped_column(String(20), default="incremental")  # incremental|full
+    trigger: Mapped[str] = mapped_column(String(20), default="manual")  # manual|auto
+    triggered_by_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    previous_commit_sha: Mapped[str | None] = mapped_column(String(64))
+    chunk_count: Mapped[int] = mapped_column(Integer, default=0)
+    embedding_model: Mapped[str | None] = mapped_column(String(255))
+    stats: Mapped[dict] = mapped_column(JSONB, default=dict)

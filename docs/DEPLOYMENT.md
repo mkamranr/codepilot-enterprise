@@ -174,7 +174,13 @@ Sign out and click **Continue with GitLab**. If your username is in `BOOTSTRAP_A
      python /scripts/development/llm_smoke.py --base-url http://<vllm-host>:8000/v1
    ```
    It reports whether the model returns valid structured output.
-5. **Configuration → Execution:** the execution profiles point at the sandbox images built in step 3. Sandboxes have no network, so if a project's tests need extra packages, build a derived image with them installed. Base it on `infrastructure/docker/sandbox/<lang>/Dockerfile` and point the profile at the new image.
+5. **Repository indexing (optional but recommended):** to turn on semantic code search, serve an embedding model
+   from vLLM, e.g. `vllm serve BAAI/bge-m3 --task embed`. Add it as a model profile, then select it in
+   **Admin Settings → Configuration → Repository Indexing**. Without one, keyword, symbol, file and dependency
+   search still work. Then open a project → **Code Intelligence** → **Index branch**. Optionally set an
+   auto-refresh interval so indexed branches stay current. Indexes are stored in Postgres and the `qdrant`
+   service, and later runs only process changed files.
+6. **Configuration → Execution:** the execution profiles point at the sandbox images built in step 3. Sandboxes have no network, so if a project's tests need extra packages, build a derived image with them installed. Base it on `infrastructure/docker/sandbox/<lang>/Dockerfile` and point the profile at the new image.
 
 ---
 
@@ -249,6 +255,8 @@ gunzip -c codepilot-YYYY-MM-DD.sql.gz | docker compose exec -T postgres psql -U 
 | Timeline only updates after a page refresh | The front proxy is buffering SSE; see the options in 4.3 |
 | Testing stage fails: *image not found* | Run `make sandbox-images`, or build the image named in the execution profile |
 | Testing stage fails: *permission denied* in the workspace | `EXECUTION_DATA_HOST_DIR` isn't owned by `1000:1000` (4.1) |
-| Tests fail because packages can't be downloaded | Sandboxes have no network by design. Bake the dependencies into a derived sandbox image (6.4, step 5) |
+| Tests fail because packages can't be downloaded | Sandboxes have no network by design. Bake the dependencies into a derived sandbox image (6.4, step 6) |
 | Agent step fails with `LLMProviderError` | Run *Test connection* under Integrations. Check that the model id matches what the server serves and the context window is right |
+| Indexing shows "Semantic search off" | No embedding model is assigned (Admin Settings → Configuration → Repository Indexing), or the selected model doesn't serve `/v1/embeddings`. Keyword/symbol search still works |
+| Index run failed: "No connected GitLab account" | Index runs use the requesting user's GitLab token. The local administrator has none, so sign in with GitLab to index |
 | Push or MR rejected (403) | The signed-in user needs Developer access or higher, and the target branch must not be protected against them |

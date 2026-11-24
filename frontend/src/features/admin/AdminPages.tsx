@@ -1,5 +1,5 @@
 // Administration screens, grouped as in the design reference: Configuration, Integrations, Users & Access, Audit Logs.
-import { Bot, Boxes, Cpu, GitBranch, LayoutGrid, ScrollText, Server, Settings, Shield, ShieldCheck, Users } from "lucide-react";
+import { Bot, Boxes, Cpu, DatabaseZap, GitBranch, LayoutGrid, ScrollText, Server, Settings, Shield, ShieldCheck, Users } from "lucide-react";
 import type { ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
 import { Page } from "@/components/layout/AppShell";
@@ -8,6 +8,7 @@ import { usePermissions } from "@/hooks/useAuth";
 import { AgentsTab, ModelsTab, ProvidersTab } from "./AdminAiPage";
 import { AuditTab, UsersTab } from "./AdminGovernancePage";
 import { ExecutionTab, GitLabTab, HealthTab, PoliciesTab } from "./AdminPlatformPage";
+import { IndexingTab } from "./IndexingTab";
 
 function AdminHeader({ icon, title, description }: { icon: ReactNode; title: string; description: string }) {
   return (
@@ -47,6 +48,7 @@ export function AdminConfigurationPage() {
           <TabsTrigger value="agents"><Bot />Agent Settings</TabsTrigger>
           <TabsTrigger value="gitlab"><GitBranch />GitLab Integration</TabsTrigger>
           <TabsTrigger value="execution"><Boxes />Execution</TabsTrigger>
+          <TabsTrigger value="indexing"><DatabaseZap />Repository Indexing</TabsTrigger>
           <TabsTrigger value="security"><ShieldCheck />Security & Policies</TabsTrigger>
         </TabsList>
         <TabsContent value="general" className="space-y-8">
@@ -56,6 +58,7 @@ export function AdminConfigurationPage() {
         <TabsContent value="agents"><AgentsTab canManage={canManage} /></TabsContent>
         <TabsContent value="gitlab"><GitLabTab canManage={canManage} /></TabsContent>
         <TabsContent value="execution"><ExecutionTab canManage={canManage} /></TabsContent>
+        <TabsContent value="indexing"><IndexingTab canManage={canManage} /></TabsContent>
         <TabsContent value="security"><PoliciesTab canManage={canManage} /></TabsContent>
       </UrlTabs>
       <Footnote />

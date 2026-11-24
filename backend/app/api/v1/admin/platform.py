@@ -20,6 +20,7 @@ from app.database.models import (
     EngineeringTask,
     ExecutionProfile,
     GitLabInstance,
+    ModelProfile,
     Role,
     SystemSettings,
     User,
@@ -33,6 +34,11 @@ from app.modules.authentication.session_service import SessionService
 from app.modules.engineering_tasks.lifecycle import RUNNING
 from app.modules.execution.command_validator import validate_template
 from app.modules.gitlab.http import build_http_client
+from app.modules.repository_intelligence.settings import (
+    IndexingSettings,
+    get_indexing_settings,
+    save_indexing_settings,
+)
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 VIEW = Depends(require_permission(P.SETTINGS_VIEW))
@@ -190,6 +196,27 @@ async def test_gitlab(current: CurrentUser = MANAGE, db: AsyncSession = Depends(
     result = {"ok": all(c["ok"] for c in checks), "checks": checks, "at": datetime.now(UTC).isoformat()}
     inst.last_connection_check = result
     return result
+
+
+# ------------------------------------------------------------------ repository indexing
+@router.get("/indexing", response_model=IndexingSettings)
+async def get_indexing(current: CurrentUser = VIEW, db: AsyncSession = Depends(get_db_session)):
+    return await get_indexing_settings(db, current.org_id)
+
+
+@router.put("/indexing", response_model=IndexingSettings)
+async def put_indexing(value: IndexingSettings, request: Request, current: CurrentUser = MANAGE,
+                       db: AsyncSession = Depends(get_db_session)):
+    if value.embedding_model_profile_id is not None:
+        profile = await db.get(ModelProfile, value.embedding_model_profile_id)
+        if profile is None or profile.organization_id != current.org_id:
+            raise ValidationError("Embedding model profile not found.", code="model_profile_not_found")
+    value.exclude_patterns = [p.strip() for p in value.exclude_patterns if p.strip()]
+    await save_indexing_settings(db, current.org_id, value)
+    await record_config_change(db, org_id=current.org_id, user_id=current.id, resource_type="indexing_settings",
+                               resource_id=None, action="updated", data=value.model_dump(mode="json"),
+                               ip=client_ip(request))
+    return value
 
 
 # ------------------------------------------------------------------ execution profiles

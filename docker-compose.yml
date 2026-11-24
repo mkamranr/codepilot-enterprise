@@ -47,7 +47,7 @@ services:
   # Runs LangGraph workflows. Checkpoints live in Postgres, so a restarted worker resumes where it stopped.
   worker:
     <<: *backend
-    command: ["celery", "-A", "app.workers.celery_app", "worker", "-Q", "workflows,maintenance",
+    command: ["celery", "-A", "app.workers.celery_app", "worker", "-Q", "workflows,indexing,maintenance",
               "--concurrency", "${WORKFLOW_CONCURRENCY:-4}", "--hostname", "workflows@%h", "-O", "fair"]
     volumes: [repository_data:/data/repositories]
     stop_grace_period: 60s

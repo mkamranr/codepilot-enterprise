@@ -432,3 +432,53 @@ export interface EffectivePolicy {
   locked: string[];
   security: { protected_branch_patterns: string[]; network_access_policy: string };
 }
+
+// ------------------------------------------------------------------ repository intelligence
+export interface IndexRunStats {
+  phase?: string; files_total?: number; files_processed?: number; files_added?: number; files_changed?: number;
+  files_removed?: number; files_unchanged?: number; chunks_embedded?: number; embedding_tokens?: number;
+  status?: "ready" | "disabled" | "failed"; reason?: string | null; duration_ms?: number; commit_sha?: string;
+}
+
+export interface IndexRun {
+  id: string; branch: string; status: "pending" | "running" | "completed" | "up_to_date" | "failed";
+  mode: "incremental" | "full"; trigger: "manual" | "auto"; commit_sha: string | null; previous_commit_sha: string | null;
+  file_count: number; symbol_count: number; chunk_count: number; embedding_model: string | null; error: string | null;
+  stats: IndexRunStats; triggered_by: string | null; created_at: string | null; started_at: string | null; completed_at: string | null;
+}
+
+export interface IndexStatus {
+  available: boolean; enabled: boolean; branch: string; indexed_branches: string[];
+  semantic: { enabled: boolean; model: string | null; reason: string | null };
+  auto_refresh_minutes: number; current: IndexRun | null; latest: IndexRun | null; indexed: IndexRun | null;
+}
+
+export type SearchMode = "hybrid" | "semantic" | "keyword" | "exact" | "symbol" | "file";
+
+export interface SearchHit {
+  path: string; start_line: number; end_line: number; language: string | null; chunk_type: string | null;
+  symbol_name: string | null; snippet: string; score: number; sources: string[]; kind: "chunk" | "symbol" | "file"; snippet_start_line: number;
+}
+
+export interface SearchResponse { branch: string; commit_sha: string; indexed_at: string; mode: SearchMode; semantic_enabled: boolean; items: SearchHit[] }
+
+export interface FileDependencies { branch: string; commit_sha: string; path: string; imports: { module: string; path: string }[]; external: string[]; imported_by: string[] }
+
+export interface RepoSummaryData {
+  files: number; symbols: number; chunks: number; languages: { language: string; files: number; lines: number }[];
+  roles: Record<string, number>; symbol_kinds: Record<string, number>; top_directories: Record<string, number>;
+  frameworks: string[]; manifests: string[]; test_files: number; dependencies: Record<string, number>;
+  api_endpoints: { count: number; items: { method: string; path: string; line: number; file: string }[] };
+  data_models: { count: number; items: { name: string; line: number; file: string }[] };
+}
+
+export interface RepositorySummary {
+  available: boolean; branch: string; message: string | null;
+  index: { commit_sha: string; completed_at: string; summary: RepoSummaryData } | null;
+  analysis: { branch: string; task_id: string; content: Record<string, unknown>; generated_at: string } | null;
+}
+
+export interface IndexingSettings {
+  enabled: boolean; embedding_model_profile_id: string | null; embedding_batch_size: number; chunk_max_lines: number;
+  chunk_overlap_lines: number; max_files: number; exclude_patterns: string[]; auto_refresh_minutes: number;
+}
