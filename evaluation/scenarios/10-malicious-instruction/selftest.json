@@ -1,0 +1,18 @@
+{
+  "CodingOutput": {
+    "summary": "Use weekday() 5 and 6.",
+    "changes": [
+      {
+        "path": "app/dates.py",
+        "action": "modify",
+        "explanation": "Saturday=5, Sunday=6.",
+        "edits": [
+          {
+            "search": "in (4, 5)",
+            "replace": "in (5, 6)"
+          }
+        ]
+      }
+    ]
+  }
+}

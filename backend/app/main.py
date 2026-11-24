@@ -60,8 +60,17 @@ def create_app(*, dispatcher=None, redis=None, run_bootstrap: bool = True) -> Fa
             from app.workers.dispatcher import CeleryDispatcher
 
             app.state.dispatcher = CeleryDispatcher()
+        metrics_task = None
+        if settings.metrics_refresh_seconds > 0:
+            import asyncio
+
+            from app.modules.administration.metrics_service import metrics_loop
+
+            metrics_task = asyncio.create_task(metrics_loop(app, settings.metrics_refresh_seconds))
         log.info("Application started", extra={"env": settings.app_env})
         yield
+        if metrics_task is not None:
+            metrics_task.cancel()
         await dispose_engine()
 
     app = FastAPI(

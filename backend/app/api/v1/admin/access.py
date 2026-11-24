@@ -22,7 +22,7 @@ from app.core.encryption import get_cipher
 from app.core.exceptions import ConflictError, NotFoundError
 from app.core.permissions import ALL_PERMISSIONS, PERMISSION_INFO, P
 from app.database.models import AuditLog, Role, User, UserSession
-from app.database.session import get_db_session
+from app.database.session import DB_SESSION
 from app.dependencies import CurrentUser, client_ip, require_permission
 from app.modules.administration.configuration_service import record_config_change
 from app.modules.audit.service import record_audit
@@ -78,7 +78,7 @@ def user_out(u: User, sessions: int = 0) -> dict:
 async def list_users(search: str | None = None, role: str | None = None,
                      status: Literal["active", "disabled", "locked"] | None = None,
                      page: int = Query(1, ge=1), per_page: int = Query(50, ge=1, le=200),
-                     current: CurrentUser = USERS_VIEW, db: AsyncSession = Depends(get_db_session)):
+                     current: CurrentUser = USERS_VIEW, db: AsyncSession = DB_SESSION):
     sess = _active_sessions_subq()
     q = (select(User, func.coalesce(sess.c.n, 0)).outerjoin(sess, sess.c.user_id == User.id)
          .where(User.organization_id == current.org_id))
@@ -106,7 +106,7 @@ class UserUpdate(BaseModel):
 
 @router.put("/users/{uid}")
 async def update_user(uid: uuid.UUID, body: UserUpdate, request: Request, current: CurrentUser = USERS_MANAGE,
-                      db: AsyncSession = Depends(get_db_session)):
+                      db: AsyncSession = DB_SESSION):
     u = await _user(db, current, uid)
     new_role = None
     if body.role:
@@ -136,7 +136,7 @@ async def update_user(uid: uuid.UUID, body: UserUpdate, request: Request, curren
 
 @router.post("/users/{uid}/unlock")
 async def unlock_user(uid: uuid.UUID, request: Request, current: CurrentUser = USERS_MANAGE,
-                      db: AsyncSession = Depends(get_db_session)):
+                      db: AsyncSession = DB_SESSION):
     u = await _user(db, current, uid)
     await rbac.ensure_can_manage_user(db, current, u, new_role=None, deactivate=False)
     u.locked_until, u.failed_login_count = None, 0
@@ -146,7 +146,7 @@ async def unlock_user(uid: uuid.UUID, request: Request, current: CurrentUser = U
 
 
 @router.get("/users/{uid}/sessions")
-async def user_sessions(uid: uuid.UUID, current: CurrentUser = USERS_VIEW, db: AsyncSession = Depends(get_db_session)):
+async def user_sessions(uid: uuid.UUID, current: CurrentUser = USERS_VIEW, db: AsyncSession = DB_SESSION):
     u = await _user(db, current, uid)
     return [{"id": str(s.id), "ip_address": str(s.ip_address) if s.ip_address else None,
              "user_agent": s.user_agent, "method": "gitlab" if s.gitlab_account_id else "local",
@@ -156,7 +156,7 @@ async def user_sessions(uid: uuid.UUID, current: CurrentUser = USERS_VIEW, db: A
 
 @router.delete("/users/{uid}/sessions")
 async def revoke_user_sessions(uid: uuid.UUID, request: Request, current: CurrentUser = USERS_MANAGE,
-                               db: AsyncSession = Depends(get_db_session)):
+                               db: AsyncSession = DB_SESSION):
     u = await _user(db, current, uid)
     if u.id != current.id:
         await rbac.ensure_can_manage_user(db, current, u, new_role=None, deactivate=False)
@@ -170,7 +170,7 @@ async def revoke_user_sessions(uid: uuid.UUID, request: Request, current: Curren
 
 @router.delete("/users/{uid}/sessions/{sid}", response_model=OkResponse)
 async def revoke_user_session(uid: uuid.UUID, sid: uuid.UUID, request: Request, current: CurrentUser = USERS_MANAGE,
-                              db: AsyncSession = Depends(get_db_session)):
+                              db: AsyncSession = DB_SESSION):
     u = await _user(db, current, uid)
     if u.id != current.id:
         await rbac.ensure_can_manage_user(db, current, u, new_role=None, deactivate=False)
@@ -196,7 +196,7 @@ def role_out(r: Role, current: CurrentUser, users: int) -> dict:
 
 
 @router.get("/roles")
-async def list_roles(current: CurrentUser = USERS_VIEW, db: AsyncSession = Depends(get_db_session)):
+async def list_roles(current: CurrentUser = USERS_VIEW, db: AsyncSession = DB_SESSION):
     counts = dict((await db.execute(select(User.role_id, func.count()).where(
         User.organization_id == current.org_id).group_by(User.role_id))).all())
     rows = (await db.execute(select(Role).where(Role.organization_id == current.org_id)
@@ -227,7 +227,7 @@ def _role_snapshot(r: Role) -> dict:
 
 @router.post("/roles", status_code=201)
 async def create_role(body: RoleCreate, request: Request, current: CurrentUser = USERS_MANAGE,
-                      db: AsyncSession = Depends(get_db_session)):
+                      db: AsyncSession = DB_SESSION):
     name = rbac.validate_role_name(body.name)
     rbac.ensure_grantable(current, body.permissions)
     exists = (await db.execute(select(Role.id).where(Role.organization_id == current.org_id,
@@ -245,7 +245,7 @@ async def create_role(body: RoleCreate, request: Request, current: CurrentUser =
 
 @router.put("/roles/{rid}")
 async def update_role(rid: uuid.UUID, body: RoleUpdate, request: Request, current: CurrentUser = USERS_MANAGE,
-                      db: AsyncSession = Depends(get_db_session)):
+                      db: AsyncSession = DB_SESSION):
     r = await _role(db, current, rid)
     rbac.ensure_can_edit_role(current, r, body.permissions)
     before = _role_snapshot(r)
@@ -268,7 +268,7 @@ async def update_role(rid: uuid.UUID, body: RoleUpdate, request: Request, curren
 
 @router.delete("/roles/{rid}", response_model=OkResponse)
 async def delete_role(rid: uuid.UUID, request: Request, current: CurrentUser = USERS_MANAGE,
-                      db: AsyncSession = Depends(get_db_session)):
+                      db: AsyncSession = DB_SESSION):
     r = await _role(db, current, rid)
     if r.is_system:
         raise ConflictError("Built-in roles cannot be deleted.", code="system_role")
@@ -285,14 +285,14 @@ async def delete_role(rid: uuid.UUID, request: Request, current: CurrentUser = U
 
 # ------------------------------------------------------------------ sign-in & session policy
 @router.get("/access-policy")
-async def get_access(current: CurrentUser = SETTINGS_VIEW, db: AsyncSession = Depends(get_db_session)):
+async def get_access(current: CurrentUser = SETTINGS_VIEW, db: AsyncSession = DB_SESSION):
     return {"settings": (await get_access_policy(db, current.org_id)).model_dump(),
             "defaults": AccessPolicy().model_dump()}
 
 
 @router.put("/access-policy")
 async def put_access(body: AccessPolicy, request: Request, current: CurrentUser = SETTINGS_MANAGE,
-                     db: AsyncSession = Depends(get_db_session)):
+                     db: AsyncSession = DB_SESSION):
     row = await save_access_policy(db, current.org_id, body)
     await record_config_change(db, org_id=current.org_id, user_id=current.id, resource_type="access_policy",
                                resource_id=row.id, action="updated", data=body.model_dump(), ip=client_ip(request))
@@ -352,7 +352,7 @@ class AuditFilters(BaseModel):
 @router.get("/audit-logs")
 async def audit_logs(filters: AuditFilters = Depends(), page: int = Query(1, ge=1),
                      per_page: int = Query(50, ge=1, le=200), current: CurrentUser = AUDIT_VIEW,
-                     db: AsyncSession = Depends(get_db_session)):
+                     db: AsyncSession = DB_SESSION):
     stmt = _audit_query(current, **filters.model_dump())
     total = (await db.execute(select(func.count()).select_from(stmt.subquery()))).scalar_one()
     rows = (await db.execute(stmt.order_by(AuditLog.created_at.desc()).offset((page - 1) * per_page)
@@ -367,7 +367,7 @@ EXPORT_LIMIT = 50_000
 @router.get("/audit-logs/export")
 async def export_audit_logs(request: Request, filters: AuditFilters = Depends(),
                             format: Literal["csv", "json"] = "csv", current: CurrentUser = AUDIT_VIEW,
-                            db: AsyncSession = Depends(get_db_session)):
+                            db: AsyncSession = DB_SESSION):
     stmt = _audit_query(current, **filters.model_dump())
     rows = (await db.execute(stmt.order_by(AuditLog.created_at.desc()).limit(EXPORT_LIMIT))).all()
     items = [_audit_row(a, u) for a, u in rows]
@@ -395,7 +395,7 @@ async def export_audit_logs(request: Request, filters: AuditFilters = Depends(),
 # ------------------------------------------------------------------ security overview
 @router.get("/security/overview")
 async def security_overview(hours: int = Query(24, ge=1, le=720), current: CurrentUser = AUDIT_VIEW,
-                            db: AsyncSession = Depends(get_db_session)):
+                            db: AsyncSession = DB_SESSION):
     since = datetime.now(UTC) - timedelta(hours=hours)
     now = datetime.now(UTC)
     base = [AuditLog.organization_id == current.org_id, AuditLog.created_at >= since,

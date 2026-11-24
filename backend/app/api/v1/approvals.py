@@ -9,7 +9,7 @@ from app.api.schemas.tasks import approval_out
 from app.core.exceptions import NotFoundError
 from app.core.permissions import P
 from app.database.models import EngineeringTask, TaskApproval, User
-from app.database.session import get_db_session, get_session_factory
+from app.database.session import DB_SESSION, get_session_factory
 from app.dependencies import CurrentUser, client_ip, get_dispatcher, require_permission
 from app.modules.approvals.service import ApprovalService, Decision
 from app.modules.engineering_tasks.events import dispatch_after_commit
@@ -26,7 +26,7 @@ class DecisionBody(BaseModel):
 
 @router.get("")
 async def list_approvals(status: str = "pending", current: CurrentUser = Depends(require_permission(P.TASKS_VIEW)),
-                         db: AsyncSession = Depends(get_db_session)):
+                         db: AsyncSession = DB_SESSION):
     visible = TaskService(db).visible_tasks_query(current).with_only_columns(EngineeringTask.id)
     q = select(TaskApproval).where(TaskApproval.organization_id == current.org_id,
                                    TaskApproval.task_id.in_(visible))
@@ -40,7 +40,7 @@ async def list_approvals(status: str = "pending", current: CurrentUser = Depends
 
 @router.get("/{approval_id}")
 async def get_approval(approval_id: uuid.UUID, current: CurrentUser = Depends(require_permission(P.TASKS_VIEW)),
-                       db: AsyncSession = Depends(get_db_session)):
+                       db: AsyncSession = DB_SESSION):
     a = await db.get(TaskApproval, approval_id)
     if a is None or a.organization_id != current.org_id:
         raise NotFoundError("Approval not found.")
@@ -64,19 +64,19 @@ async def _decide(approval_id: uuid.UUID, decision: Decision, body: DecisionBody
 @router.post("/{approval_id}/approve")
 async def approve(approval_id: uuid.UUID, request: Request, body: DecisionBody | None = None,
                   current: CurrentUser = Depends(require_permission(P.TASKS_VIEW)),
-                  db: AsyncSession = Depends(get_db_session), dispatcher=Depends(get_dispatcher)):
+                  db: AsyncSession = DB_SESSION, dispatcher=Depends(get_dispatcher)):
     return await _decide(approval_id, Decision.APPROVE, body or DecisionBody(), request, current, db, dispatcher)
 
 
 @router.post("/{approval_id}/reject")
 async def reject(approval_id: uuid.UUID, request: Request, body: DecisionBody | None = None,
                  current: CurrentUser = Depends(require_permission(P.TASKS_VIEW)),
-                 db: AsyncSession = Depends(get_db_session), dispatcher=Depends(get_dispatcher)):
+                 db: AsyncSession = DB_SESSION, dispatcher=Depends(get_dispatcher)):
     return await _decide(approval_id, Decision.REJECT, body or DecisionBody(), request, current, db, dispatcher)
 
 
 @router.post("/{approval_id}/request-changes")
 async def request_changes(approval_id: uuid.UUID, body: DecisionBody, request: Request,
                           current: CurrentUser = Depends(require_permission(P.TASKS_VIEW)),
-                          db: AsyncSession = Depends(get_db_session), dispatcher=Depends(get_dispatcher)):
+                          db: AsyncSession = DB_SESSION, dispatcher=Depends(get_dispatcher)):
     return await _decide(approval_id, Decision.REQUEST_CHANGES, body, request, current, db, dispatcher)

@@ -13,7 +13,7 @@ from app.config import get_settings
 from app.core.exceptions import ApplicationError
 from app.core.rate_limit import limiter
 from app.database.models import GitLabAccount, GitLabInstance, Organization
-from app.database.session import get_db_session
+from app.database.session import DB_SESSION
 from app.dependencies import CurrentUser, client_ip, get_current_user
 from app.modules.authentication.local_accounts import local_login_enabled
 from app.modules.authentication.service import AuthService, LoginResult
@@ -68,7 +68,7 @@ class SessionInfo(ApiModel):
 
 
 @router.get("/instances", response_model=list[PublicInstance])
-async def list_login_instances(db: AsyncSession = Depends(get_db_session)):
+async def list_login_instances(db: AsyncSession = DB_SESSION):
     rows = (await db.execute(select(GitLabInstance).where(GitLabInstance.enabled.is_(True))
                              .order_by(GitLabInstance.is_primary.desc(), GitLabInstance.name))).scalars()
     return [PublicInstance(id=i.id, name=i.name, base_url=i.base_url, is_primary=i.is_primary,
@@ -81,7 +81,7 @@ class AuthOptions(BaseModel):
 
 
 @router.get("/options", response_model=AuthOptions)
-async def login_options(db: AsyncSession = Depends(get_db_session)):
+async def login_options(db: AsyncSession = DB_SESSION):
     """Which sign-in methods the login page should offer."""
     gitlab = (await db.execute(select(GitLabInstance.id).where(
         GitLabInstance.enabled.is_(True), GitLabInstance.oauth_client_id.is_not(None),
@@ -114,7 +114,7 @@ class LocalLoginIn(BaseModel):
 
 @router.post("/local/login")
 @limiter.limit("10/minute")
-async def local_login(request: Request, body: LocalLoginIn, db: AsyncSession = Depends(get_db_session)):
+async def local_login(request: Request, body: LocalLoginIn, db: AsyncSession = DB_SESSION):
     try:
         result = await AuthService(db).local_login(username=body.username, password=body.password,
                                                    ip=client_ip(request), user_agent=request.headers.get("user-agent"),
@@ -135,7 +135,7 @@ class PasswordChangeIn(BaseModel):
 @router.post("/password", response_model=OkResponse)
 @limiter.limit("10/minute")
 async def change_password(request: Request, body: PasswordChangeIn, current: CurrentUser = Depends(get_current_user),
-                          db: AsyncSession = Depends(get_db_session)):
+                          db: AsyncSession = DB_SESSION):
     await AuthService(db).change_password(current.user, current_password=body.current_password,
                                           new_password=body.new_password, keep_session_id=current.session.id,
                                           ip=client_ip(request))
@@ -145,7 +145,7 @@ async def change_password(request: Request, body: PasswordChangeIn, current: Cur
 @router.get("/gitlab/login")
 @limiter.limit("20/minute")
 async def gitlab_login(request: Request, instance_id: uuid.UUID | None = None, redirect: str | None = None,
-                       db: AsyncSession = Depends(get_db_session)):
+                       db: AsyncSession = DB_SESSION):
     try:
         start = await AuthService(db).begin_login(instance_id, redirect)
     except ApplicationError as exc:
@@ -159,7 +159,7 @@ async def gitlab_login(request: Request, instance_id: uuid.UUID | None = None, r
 @router.get("/gitlab/callback")
 @limiter.limit("20/minute")
 async def gitlab_callback(request: Request, code: str | None = None, state: str | None = None,
-                          error: str | None = None, db: AsyncSession = Depends(get_db_session)):
+                          error: str | None = None, db: AsyncSession = DB_SESSION):
     settings = get_settings()
     fail_url = f"{settings.post_login_url}/login?error="
     if error or not code or not state:
@@ -196,7 +196,7 @@ async def _audit_oauth_failure(db: AsyncSession, exc: ApplicationError, ip: str 
 
 @router.post("/logout", response_model=OkResponse)
 async def logout(request: Request, current: CurrentUser = Depends(get_current_user),
-                 db: AsyncSession = Depends(get_db_session)):
+                 db: AsyncSession = DB_SESSION):
     await AuthService(db).logout(current.session.id, current.user, client_ip(request))
     resp = JSONResponse({"ok": True})
     s = get_settings()
@@ -206,7 +206,7 @@ async def logout(request: Request, current: CurrentUser = Depends(get_current_us
 
 
 @router.get("/me", response_model=MeResponse)
-async def me(current: CurrentUser = Depends(get_current_user), db: AsyncSession = Depends(get_db_session)):
+async def me(current: CurrentUser = Depends(get_current_user), db: AsyncSession = DB_SESSION):
     rows = (await db.execute(
         select(GitLabAccount, GitLabInstance).join(GitLabInstance, GitLabInstance.id == GitLabAccount.instance_id)
         .where(GitLabAccount.user_id == current.id))).all()
@@ -240,7 +240,7 @@ async def update_preferences(body: PreferencesUpdate, current: CurrentUser = Dep
 
 
 @router.get("/sessions", response_model=list[SessionInfo])
-async def sessions(current: CurrentUser = Depends(get_current_user), db: AsyncSession = Depends(get_db_session)):
+async def sessions(current: CurrentUser = Depends(get_current_user), db: AsyncSession = DB_SESSION):
     items = await SessionService(db).list_active(current.id)
     return [SessionInfo(id=s.id, ip_address=str(s.ip_address) if s.ip_address else None, user_agent=s.user_agent,
                         created_at=s.created_at.isoformat(), last_seen_at=s.last_seen_at.isoformat(),
@@ -249,7 +249,7 @@ async def sessions(current: CurrentUser = Depends(get_current_user), db: AsyncSe
 
 @router.delete("/sessions/{session_id}", response_model=OkResponse)
 async def revoke_session(session_id: uuid.UUID, request: Request, current: CurrentUser = Depends(get_current_user),
-                         db: AsyncSession = Depends(get_db_session)):
+                         db: AsyncSession = DB_SESSION):
     await AuthService(db).logout(session_id, current.user, client_ip(request))
     return OkResponse()
 
@@ -257,7 +257,7 @@ async def revoke_session(session_id: uuid.UUID, request: Request, current: Curre
 
 @router.post("/sessions/revoke-others")
 async def revoke_other_sessions(request: Request, current: CurrentUser = Depends(get_current_user),
-                                db: AsyncSession = Depends(get_db_session)):
+                                db: AsyncSession = DB_SESSION):
     from app.modules.audit.service import record_audit
 
     count = await SessionService(db).revoke_all_for_user(current.id, except_id=current.session.id)

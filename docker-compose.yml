@@ -4,8 +4,13 @@
 # container/image endpoints. Generated code and repository tests run in short-lived sandbox containers
 # (network "none", read-only rootfs, non-root, all capabilities dropped) — never in the API or workflow worker.
 #
-# Air-gapped: every image below must be preloaded (`docker load`) — see README "Offline installation".
+# Operations (monitoring, backups, upgrades, recovery): docs/OPERATIONS.md.
 # There is intentionally no LLM server here; point the AI provider (Administration → AI & Agents) at your vLLM.
+
+# Bounded container logs (docker's default json-file driver grows without limit).
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "${LOG_MAX_SIZE:-20m}", max-file: "${LOG_MAX_FILES:-5}" }
 
 x-backend: &backend
   image: ${CODEPILOT_IMAGE_PREFIX:-codepilot}/backend:${CODEPILOT_VERSION:-0.1.0}
@@ -19,6 +24,7 @@ x-backend: &backend
     QDRANT_URL: http://qdrant:6333
     REPOSITORY_DATA_DIR: /data/repositories
   restart: unless-stopped
+  logging: *logging
   networks: [internal]
   depends_on:
     migrate: { condition: service_completed_successfully }
@@ -35,6 +41,7 @@ services:
     restart: unless-stopped
     networks: [edge, internal]
     depends_on: [backend]
+    logging: *logging
 
   backend:
     <<: *backend
@@ -53,6 +60,12 @@ services:
               "--concurrency", "${WORKFLOW_CONCURRENCY:-4}", "--hostname", "workflows@%h", "-O", "fair"]
     volumes: [repository_data:/data/repositories]
     stop_grace_period: 60s
+    healthcheck: &worker-health
+      test: ["CMD-SHELL", "celery -A app.workers.celery_app inspect ping -d workflows@$$(hostname) --timeout 10"]
+      interval: 60s
+      timeout: 20s
+      retries: 3
+      start_period: 60s
 
   # Celery beat: periodic stalled-task recovery (re-enqueues tasks whose worker heartbeat went stale).
   scheduler:
@@ -65,6 +78,10 @@ services:
     user: "1000:1000"
     command: ["celery", "-A", "app.workers.celery_app", "worker", "-Q", "sandbox",
               "--concurrency", "${SANDBOX_CONCURRENCY:-2}", "--hostname", "sandbox@%h"]
+    stop_grace_period: 60s
+    healthcheck:
+      <<: *worker-health
+      test: ["CMD-SHELL", "celery -A app.workers.celery_app inspect ping -d sandbox@$$(hostname) --timeout 10"]
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-codepilot}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-codepilot}
       REDIS_URL: redis://redis:6379/0
@@ -101,6 +118,7 @@ services:
     volumes: ["/var/run/docker.sock:/var/run/docker.sock:ro"]
     networks: [sandbox-control]
     restart: unless-stopped
+    logging: *logging
 
   migrate:
     image: ${CODEPILOT_IMAGE_PREFIX:-codepilot}/backend:${CODEPILOT_VERSION:-0.1.0}
@@ -111,6 +129,7 @@ services:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-codepilot}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-codepilot}
     command: ["alembic", "upgrade", "head"]
     networks: [internal]
+    logging: *logging
     depends_on:
       postgres: { condition: service_healthy }
 
@@ -128,6 +147,7 @@ services:
       retries: 20
     networks: [internal]
     restart: unless-stopped
+    logging: *logging
 
   redis:
     image: redis:7-alpine
@@ -140,20 +160,27 @@ services:
       retries: 20
     networks: [internal]
     restart: unless-stopped
+    logging: *logging
 
   qdrant:
     image: qdrant/qdrant:v1.12.4
     volumes: [qdrant_data:/qdrant/storage]
     networks: [internal]
     restart: unless-stopped
+    logging: *logging
 
   prometheus:
     image: prom/prometheus:v2.55.1
     profiles: [monitoring]
     volumes:
       - ./infrastructure/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./infrastructure/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
       - prometheus_data:/prometheus
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/prometheus",
+              "--storage.tsdb.retention.time=${PROMETHEUS_RETENTION:-30d}"]
     networks: [internal]
+    restart: unless-stopped
+    logging: *logging
 
   grafana:
     image: grafana/grafana:11.3.1
@@ -168,6 +195,8 @@ services:
       - grafana_data:/var/lib/grafana
     ports: ["${GRAFANA_PORT:-3000}:3000"]
     networks: [internal, edge]
+    restart: unless-stopped
+    logging: *logging
 
 networks:
   edge: {}

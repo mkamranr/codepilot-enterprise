@@ -53,6 +53,7 @@ os.environ.update({
     "LOG_JSON": "false",
     "LOG_LEVEL": "WARNING",
     "RATE_LIMIT_ENABLED": "false",
+    "METRICS_REFRESH_SECONDS": "0",
     "QDRANT_URL": ":memory:",
     "BOOTSTRAP_ADMIN_USERNAMES": "",
 })

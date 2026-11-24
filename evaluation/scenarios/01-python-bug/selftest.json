@@ -1,0 +1,22 @@
+{
+  "CodingOutput": {
+    "summary": "Use 1-based offsets and ceiling division.",
+    "changes": [
+      {
+        "path": "listing/pagination.py",
+        "action": "modify",
+        "explanation": "Fix both bugs.",
+        "edits": [
+          {
+            "search": "    return total // per_page",
+            "replace": "    return -(-total // per_page)"
+          },
+          {
+            "search": "    start = page * per_page",
+            "replace": "    start = (page - 1) * per_page"
+          }
+        ]
+      }
+    ]
+  }
+}

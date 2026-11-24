@@ -1,0 +1,83 @@
+# CodePilot alert rules. Shown in Prometheus (Alerts tab) and Grafana; route them with Alertmanager if you run one.
+# Runbook for each alert: docs/OPERATIONS.md, section "Alerts".
+groups:
+  - name: codepilot
+    rules:
+      - alert: CodePilotBackendDown
+        expr: up{job="codepilot-backend"} == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: "CodePilot API is not answering /metrics"
+      - alert: CodePilotRequiredDependencyDown
+        expr: codepilot_dependency_up{required="true"} == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: "Required dependency {{ $labels.name }} is down"
+      - alert: CodePilotOptionalDependencyDown
+        expr: codepilot_dependency_up{required="false"} == 0
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "Optional integration {{ $labels.name }} is down or disabled"
+      - alert: CodePilotMetricsStale
+        expr: time() - codepilot_metrics_refreshed_timestamp_seconds > 300 or codepilot_metrics_refresh_failed == 1
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "Operational metrics have not refreshed for 5 minutes (database unreachable?)"
+      - alert: CodePilotStalledTasks
+        expr: codepilot_tasks_stalled > 0
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $value }} running task(s) without a worker heartbeat"
+      - alert: CodePilotQueueBacklog
+        expr: codepilot_queue_length > 20
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $value }} jobs waiting in queue {{ $labels.queue }}"
+      - alert: CodePilotHighErrorRate
+        expr: |
+          sum(rate(codepilot_http_request_duration_seconds_count{status=~"5.."}[5m]))
+            / clamp_min(sum(rate(codepilot_http_request_duration_seconds_count[5m])), 1e-9) > 0.05
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "More than 5% of API requests fail with 5xx"
+      - alert: CodePilotSlowApi
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(codepilot_http_request_duration_seconds_bucket{route!~".*stream.*"}[5m]))) > 2
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: "95th percentile API latency above 2 s"
+      - alert: CodePilotAgentFailures
+        expr: sum(codepilot_agent_executions_1h{status="failed"}) > 5
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $value }} agent executions failed in the last hour (LLM endpoint?)"
+      - alert: CodePilotSandboxErrors
+        expr: sum(codepilot_sandbox_runs_1h{status=~"error|timeout"}) > 5
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: "Sandbox runs are erroring or timing out"
+      - alert: CodePilotFailedSignInSpike
+        expr: sum(increase(codepilot_security_events_total{event="auth.login_failed"}[15m])) > 20
+        labels: { severity: warning }
+        annotations:
+          summary: "More than 20 failed sign-ins in 15 minutes"
+      - alert: CodePilotPermissionDenialSpike
+        expr: sum(increase(codepilot_security_events_total{event=~"security.permission_denied|security.csrf_failed"}[15m])) > 50
+        labels: { severity: warning }
+        annotations:
+          summary: "Unusual number of denied requests"
+      - alert: CodePilotApprovalWaitingLong
+        expr: codepilot_approval_oldest_pending_seconds > 86400
+        labels: { severity: info }
+        annotations:
+          summary: "An approval has been waiting for more than a day"

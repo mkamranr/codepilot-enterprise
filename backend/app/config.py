@@ -73,6 +73,8 @@ class Settings(BaseSettings):
     rate_limit_default: str = "600/minute"
     # Bearer token required by /metrics when set (Prometheus scrape config: authorization.credentials).
     metrics_token: str = ""
+    # How often the API process refreshes operational gauges (tasks, queues, agents, sandbox) from Postgres/Redis.
+    metrics_refresh_seconds: int = 30
 
     celery_always_eager: bool = False
     sandbox_result_timeout_seconds: int = 3600

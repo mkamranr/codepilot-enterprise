@@ -1,0 +1,22 @@
+id: 06-react-component
+title: Add a StatusPill component
+category: Add a React component
+task_type: feature
+description: |
+  Add `src/components/StatusPill.js` exporting `StatusPill({ status, title })`, built with the project's
+  React-style `h()` helper like the existing `Badge` component.
+  It renders `<span class="pill pill-<tone>" role="status">Label</span>`:
+  - running -> label "Running", tone "info"; failed -> "Failed", "danger"; completed -> "Completed",
+    "success"; awaiting_approval -> "Awaiting approval", "warning"
+  - any other status -> the status text itself with tone "neutral"
+  - when `title` is given it is rendered as the `title` attribute
+  Add tests in `test/` using node's built-in test runner, like the existing ones.
+acceptance_criteria:
+  - known statuses map to the specified label and tone
+  - unknown statuses render as neutral with their own text (escaped)
+  - npm test passes
+expected:
+  required_files: [src/components/StatusPill.js]
+  allowed_files: [src/components/*.js, test/*.js]
+hidden_tests: node --test hidden_tests/
+visible_tests: node --test test/

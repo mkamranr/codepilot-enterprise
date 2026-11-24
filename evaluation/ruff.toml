@@ -1,0 +1,9 @@
+extend = "../backend/pyproject.toml"
+# Scenario repositories are intentionally buggy/vulnerable code under evaluation.
+extend-exclude = ["scenarios", "reports"]
+
+[lint.extend-per-file-ignores]
+# Markdown table rows; container tmpfs mount path; polling a task's API state with a per-scenario time budget.
+"codepilot_eval/report.py" = ["E501"]
+"codepilot_eval/checks.py" = ["S108"]
+"codepilot_eval/runner.py" = ["ASYNC109", "ASYNC110"]

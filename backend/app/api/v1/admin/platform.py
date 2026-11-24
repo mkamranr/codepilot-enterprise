@@ -23,7 +23,7 @@ from app.database.models import (
     SystemSettings,
     User,
 )
-from app.database.session import get_db_session
+from app.database.session import DB_SESSION
 from app.dependencies import CurrentUser, client_ip, require_permission
 from app.modules.administration.configuration_service import record_config_change, snapshot
 from app.modules.administration.health_service import check_health
@@ -76,13 +76,13 @@ async def _general(db, org_id) -> dict:
 
 
 @router.get("/settings")
-async def get_settings_(current: CurrentUser = VIEW, db: AsyncSession = Depends(get_db_session)):
+async def get_settings_(current: CurrentUser = VIEW, db: AsyncSession = DB_SESSION):
     return await _general(db, current.org_id)
 
 
 @router.put("/settings")
 async def put_settings(body: GeneralSettings, request: Request, current: CurrentUser = MANAGE,
-                       db: AsyncSession = Depends(get_db_session)):
+                       db: AsyncSession = DB_SESSION):
     row = await _settings_row(db, current.org_id)
     # Merge: the same row also stores the access policy and indexing settings.
     row.settings = {**(row.settings or {}), **body.model_dump()}
@@ -141,13 +141,13 @@ async def _primary(db, org_id) -> GitLabInstance | None:
 
 
 @router.get("/gitlab")
-async def get_gitlab(current: CurrentUser = VIEW, db: AsyncSession = Depends(get_db_session)):
+async def get_gitlab(current: CurrentUser = VIEW, db: AsyncSession = DB_SESSION):
     return gitlab_out(await _primary(db, current.org_id))
 
 
 @router.put("/gitlab")
 async def put_gitlab(body: GitLabConfigIn, request: Request, current: CurrentUser = MANAGE,
-                     db: AsyncSession = Depends(get_db_session)):
+                     db: AsyncSession = DB_SESSION):
     if not set(body.oauth_scopes) <= ALLOWED_SCOPES or not body.oauth_scopes:
         raise ValidationError(f"OAuth scopes must be a non-empty subset of {sorted(ALLOWED_SCOPES)}.")
     if body.ca_cert_pem and "BEGIN CERTIFICATE" not in body.ca_cert_pem:
@@ -182,7 +182,7 @@ async def put_gitlab(body: GitLabConfigIn, request: Request, current: CurrentUse
 
 
 @router.post("/gitlab/test-connection")
-async def test_gitlab(current: CurrentUser = MANAGE, db: AsyncSession = Depends(get_db_session)):
+async def test_gitlab(current: CurrentUser = MANAGE, db: AsyncSession = DB_SESSION):
     """Connectivity + TLS + OAuth endpoint diagnostics. Never returns secrets."""
     inst = await _primary(db, current.org_id)
     if inst is None:
@@ -214,13 +214,13 @@ async def test_gitlab(current: CurrentUser = MANAGE, db: AsyncSession = Depends(
 
 # ------------------------------------------------------------------ repository indexing
 @router.get("/indexing", response_model=IndexingSettings)
-async def get_indexing(current: CurrentUser = VIEW, db: AsyncSession = Depends(get_db_session)):
+async def get_indexing(current: CurrentUser = VIEW, db: AsyncSession = DB_SESSION):
     return await get_indexing_settings(db, current.org_id)
 
 
 @router.put("/indexing", response_model=IndexingSettings)
 async def put_indexing(value: IndexingSettings, request: Request, current: CurrentUser = MANAGE,
-                       db: AsyncSession = Depends(get_db_session)):
+                       db: AsyncSession = DB_SESSION):
     if value.embedding_model_profile_id is not None:
         profile = await db.get(ModelProfile, value.embedding_model_profile_id)
         if profile is None or profile.organization_id != current.org_id:
@@ -274,7 +274,7 @@ async def _validate_profile(db, current, body: ExecutionProfileIn) -> None:
 
 
 @router.get("/execution-profiles")
-async def list_profiles(current: CurrentUser = VIEW, db: AsyncSession = Depends(get_db_session)):
+async def list_profiles(current: CurrentUser = VIEW, db: AsyncSession = DB_SESSION):
     rows = (await db.execute(select(ExecutionProfile).where(ExecutionProfile.organization_id == current.org_id)
                              .order_by(ExecutionProfile.name))).scalars()
     return [profile_out(p) for p in rows]
@@ -282,7 +282,7 @@ async def list_profiles(current: CurrentUser = VIEW, db: AsyncSession = Depends(
 
 @router.post("/execution-profiles", status_code=201)
 async def create_profile(body: ExecutionProfileIn, request: Request, current: CurrentUser = MANAGE,
-                         db: AsyncSession = Depends(get_db_session)):
+                         db: AsyncSession = DB_SESSION):
     await _validate_profile(db, current, body)
     p = ExecutionProfile(organization_id=current.org_id, **body.model_dump())
     db.add(p)
@@ -294,7 +294,7 @@ async def create_profile(body: ExecutionProfileIn, request: Request, current: Cu
 
 @router.put("/execution-profiles/{pid}")
 async def update_profile(pid: uuid.UUID, body: ExecutionProfileIn, request: Request, current: CurrentUser = MANAGE,
-                         db: AsyncSession = Depends(get_db_session)):
+                         db: AsyncSession = DB_SESSION):
     p = await db.get(ExecutionProfile, pid)
     if p is None or p.organization_id != current.org_id:
         raise NotFoundError("Execution profile not found.")
@@ -326,32 +326,32 @@ async def _put_policy(kind: str, settings: dict, project_id, request, current, d
 
 @router.get("/workflow-policies")
 async def get_workflow_policy(project_id: uuid.UUID | None = None, current: CurrentUser = VIEW,
-                              db: AsyncSession = Depends(get_db_session)):
+                              db: AsyncSession = DB_SESSION):
     return await _get_policy("workflow", project_id, current, db)
 
 
 @router.put("/workflow-policies")
 async def put_workflow_policy(settings: dict, request: Request, project_id: uuid.UUID | None = None,
-                              current: CurrentUser = MANAGE, db: AsyncSession = Depends(get_db_session)):
+                              current: CurrentUser = MANAGE, db: AsyncSession = DB_SESSION):
     return await _put_policy("workflow", settings, project_id, request, current, db)
 
 
 @router.get("/security-policies")
 async def get_security_policy(project_id: uuid.UUID | None = None, current: CurrentUser = VIEW,
-                              db: AsyncSession = Depends(get_db_session)):
+                              db: AsyncSession = DB_SESSION):
     return await _get_policy("security", project_id, current, db)
 
 
 @router.put("/security-policies")
 async def put_security_policy(settings: dict, request: Request, project_id: uuid.UUID | None = None,
-                              current: CurrentUser = MANAGE, db: AsyncSession = Depends(get_db_session)):
+                              current: CurrentUser = MANAGE, db: AsyncSession = DB_SESSION):
     return await _put_policy("security", settings, project_id, request, current, db)
 
 
 # ------------------------------------------------------------------ history, health
 @router.get("/config-versions")
 async def config_versions(resource_type: str | None = None, resource_id: uuid.UUID | None = None,
-                          current: CurrentUser = VIEW, db: AsyncSession = Depends(get_db_session)):
+                          current: CurrentUser = VIEW, db: AsyncSession = DB_SESSION):
     q = select(ConfigVersion, User.username).outerjoin(User, User.id == ConfigVersion.changed_by).where(
         ConfigVersion.organization_id == current.org_id)
     if resource_type:
@@ -366,7 +366,7 @@ async def config_versions(resource_type: str | None = None, resource_id: uuid.UU
 
 @router.get("/system-health")
 async def system_health(request: Request, current: CurrentUser = Depends(require_permission(P.SYSTEM_HEALTH_VIEW)),
-                        db: AsyncSession = Depends(get_db_session)):
+                        db: AsyncSession = DB_SESSION):
     report = await check_health(request.app.state.redis, include_optional=True)
     from datetime import timedelta
 
@@ -384,7 +384,7 @@ async def system_health(request: Request, current: CurrentUser = Depends(require
 
 
 @router.post("/maintenance/recover-stalled", response_model=OkResponse)
-async def recover_stalled(request: Request, current: CurrentUser = MANAGE, db: AsyncSession = Depends(get_db_session)):
+async def recover_stalled(request: Request, current: CurrentUser = MANAGE, db: AsyncSession = DB_SESSION):
     from app.modules.audit.service import record_audit
 
     await record_audit(db, action="maintenance.recover_stalled", org_id=current.org_id, user_id=current.id,

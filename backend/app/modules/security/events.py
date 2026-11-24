@@ -14,6 +14,10 @@ from prometheus_client import Counter
 log = logging.getLogger(__name__)
 
 SECURITY_EVENTS = Counter("codepilot_security_events_total", "Security-relevant events", ["event"])
+# Start known series at 0 so the first event after a restart shows up in rate()/increase().
+for _event in ("auth.login_failed", "auth.login_locked", "auth.account_locked", "security.permission_denied",
+               "security.csrf_failed", "security.rate_limited"):
+    SECURITY_EVENTS.labels(_event)
 
 _DEDUP_SECONDS = 30.0
 _recent: dict[tuple, float] = {}

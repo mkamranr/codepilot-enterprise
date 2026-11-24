@@ -30,8 +30,9 @@ How the main pieces work:
 backend/          FastAPI app, agents, LangGraph workflows, Celery workers, Alembic migrations, tests
 frontend/         React + TypeScript (Vite, Tailwind, Radix, TanStack Query, Monaco - all bundled locally)
 infrastructure/   Dockerfiles (backend, web, sandbox images), nginx, Prometheus/Grafana
-scripts/          dev.ps1 (Windows dev), development/ (GitLab fixture recorder, LLM smoke test, contract check)
-docs/             IMPLEMENTATION_STATUS.md
+scripts/          dev.ps1 (Windows dev), development/ (GitLab fixture recorder, LLM smoke test, contract check),
+                  ops/ (backup, restore, release, dashboard generator)
+docs/             DEPLOYMENT.md, OPERATIONS.md, IMPLEMENTATION_STATUS.md
 ```
 
 ## Local development (no Docker needed)
@@ -76,7 +77,7 @@ docker compose build && make sandbox-images
 cp .env.example .env        # fill in secrets, APP_URL and ADMIN_PASSWORD
 docker compose up -d
 ```
-The full step-by-step guide is in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). It covers the GitLab OAuth app, HTTPS, AI provider setup, watching tasks, updates, backup and troubleshooting. Air-gapped installation will be documented once the platform is complete.
+The full step-by-step guide is in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). It covers the GitLab OAuth app, HTTPS, AI provider setup, watching tasks and troubleshooting. Day-2 operations (monitoring and alerts, backups and restores, upgrades, recovery, incident checklist) are in [docs/OPERATIONS.md](docs/OPERATIONS.md). Air-gapped installation will be documented once the platform is complete.
 
 ## Status
 

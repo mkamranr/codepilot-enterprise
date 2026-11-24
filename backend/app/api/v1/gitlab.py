@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.schemas.common import OkResponse, Page
 from app.core.permissions import P
 from app.database.models import EngineeringTask, GitLabInstance, Project, UserProjectPreference
-from app.database.session import get_db_session, get_session_factory
+from app.database.session import DB_SESSION, get_session_factory
 from app.dependencies import CurrentUser, require_permission
 from app.modules.engineering_tasks.insights import project_status, project_task_stats
 from app.modules.engineering_tasks.service import TaskService
@@ -63,7 +63,7 @@ class InstanceView(BaseModel):
 
 @router.get("/instances", response_model=list[InstanceView])
 async def instances(current: CurrentUser = Depends(require_permission(P.PROJECTS_VIEW)),
-                    db: AsyncSession = Depends(get_db_session)):
+                    db: AsyncSession = DB_SESSION):
     rows = (await db.execute(select(GitLabInstance).where(
         GitLabInstance.organization_id == current.org_id, GitLabInstance.enabled.is_(True)))).scalars()
     return [InstanceView(id=i.id, name=i.name, base_url=i.base_url, is_primary=i.is_primary) for i in rows]
@@ -87,7 +87,7 @@ async def list_projects(
     sort: str = Query("desc", pattern="^(asc|desc)$"),
     min_access_level: int | None = Query(None, ge=10, le=50),
     current: CurrentUser = Depends(require_permission(P.PROJECTS_VIEW)),
-    db: AsyncSession = Depends(get_db_session),
+    db: AsyncSession = DB_SESSION,
 ):
     s = svc(db)
     inst = await s.primary_instance(current.org_id)
@@ -104,7 +104,7 @@ async def list_projects(
 
 @router.get("/projects/recent")
 async def recent_projects(current: CurrentUser = Depends(require_permission(P.PROJECTS_VIEW)),
-                          db: AsyncSession = Depends(get_db_session)):
+                          db: AsyncSession = DB_SESSION):
     rows = (await db.execute(
         select(Project, UserProjectPreference)
         .join(UserProjectPreference, UserProjectPreference.project_id == Project.id)
@@ -119,7 +119,7 @@ async def recent_projects(current: CurrentUser = Depends(require_permission(P.PR
 
 @router.get("/projects/workspace")
 async def workspace_projects(current: CurrentUser = Depends(require_permission(P.PROJECTS_VIEW)),
-                             db: AsyncSession = Depends(get_db_session)):
+                             db: AsyncSession = DB_SESSION):
     """Projects the user added to their workspace (pinned) or that have tasks they can see, with task stats.
 
     Served from CodePilot's database (no GitLab round trip); access was verified when each project was added or
@@ -165,7 +165,7 @@ async def _pref_row(db: AsyncSession, user_id: uuid.UUID, project_id: uuid.UUID)
 
 @router.get("/projects/{gitlab_project_id}")
 async def get_project(gitlab_project_id: int, current: CurrentUser = Depends(require_permission(P.PROJECTS_VIEW)),
-                      db: AsyncSession = Depends(get_db_session)):
+                      db: AsyncSession = DB_SESSION):
     project, data, _ = await svc(db).fetch_project(current.user, gitlab_project_id)
     pref = await _pref_row(db, current.id, project.id)
     pref.last_visited_at = datetime.now(UTC)
@@ -182,7 +182,7 @@ class FavoriteBody(BaseModel):
 @router.post("/projects/{gitlab_project_id}/preferences", response_model=OkResponse)
 async def set_project_preferences(gitlab_project_id: int, body: FavoriteBody,
                                   current: CurrentUser = Depends(require_permission(P.PROJECTS_VIEW)),
-                                  db: AsyncSession = Depends(get_db_session)):
+                                  db: AsyncSession = DB_SESSION):
     project, _, _ = await svc(db).fetch_project(current.user, gitlab_project_id)
     pref = await _pref_row(db, current.id, project.id)
     if body.favorite is not None:
@@ -196,7 +196,7 @@ async def set_project_preferences(gitlab_project_id: int, body: FavoriteBody,
 async def branches(gitlab_project_id: int, search: str | None = None, page: int = Query(1, ge=1),
                    per_page: int = Query(50, ge=1, le=100),
                    current: CurrentUser = Depends(require_permission(P.PROJECTS_VIEW)),
-                   db: AsyncSession = Depends(get_db_session)):
+                   db: AsyncSession = DB_SESSION):
     s = svc(db)
     inst = await s.primary_instance(current.org_id)
     async with s.client_for(current.user, inst) as gl:
@@ -213,7 +213,7 @@ async def branches(gitlab_project_id: int, search: str | None = None, page: int 
 async def commits(gitlab_project_id: int, ref: str | None = None, page: int = Query(1, ge=1),
                   per_page: int = Query(20, ge=1, le=100),
                   current: CurrentUser = Depends(require_permission(P.PROJECTS_VIEW)),
-                  db: AsyncSession = Depends(get_db_session)):
+                  db: AsyncSession = DB_SESSION):
     s = svc(db)
     inst = await s.primary_instance(current.org_id)
     async with s.client_for(current.user, inst) as gl:
@@ -226,7 +226,7 @@ async def commits(gitlab_project_id: int, ref: str | None = None, page: int = Qu
 @router.get("/projects/{gitlab_project_id}/repository/tree")
 async def tree(gitlab_project_id: int, path: str = "", ref: str | None = None, page: int = Query(1, ge=1),
                current: CurrentUser = Depends(require_permission(P.PROJECTS_VIEW)),
-               db: AsyncSession = Depends(get_db_session)):
+               db: AsyncSession = DB_SESSION):
     s = svc(db)
     inst = await s.primary_instance(current.org_id)
     async with s.client_for(current.user, inst) as gl:
@@ -239,7 +239,7 @@ async def tree(gitlab_project_id: int, path: str = "", ref: str | None = None, p
 @router.get("/projects/{gitlab_project_id}/repository/files")
 async def file_content(gitlab_project_id: int, path: str = Query(..., min_length=1), ref: str = Query(...),
                        current: CurrentUser = Depends(require_permission(P.PROJECTS_VIEW)),
-                       db: AsyncSession = Depends(get_db_session)):
+                       db: AsyncSession = DB_SESSION):
     s = svc(db)
     inst = await s.primary_instance(current.org_id)
     async with s.client_for(current.user, inst) as gl:
@@ -274,7 +274,7 @@ async def issues(gitlab_project_id: int, state: str | None = Query("opened", pat
                  search: str | None = Query(None, max_length=200), labels: str | None = None,
                  page: int = Query(1, ge=1), per_page: int = Query(20, ge=1, le=100),
                  current: CurrentUser = Depends(require_permission(P.PROJECTS_VIEW)),
-                 db: AsyncSession = Depends(get_db_session)):
+                 db: AsyncSession = DB_SESSION):
     s = svc(db)
     inst = await s.primary_instance(current.org_id)
     async with s.client_for(current.user, inst) as gl:
@@ -287,7 +287,7 @@ async def issues(gitlab_project_id: int, state: str | None = Query("opened", pat
 @router.get("/projects/{gitlab_project_id}/issues/{iid}")
 async def issue_detail(gitlab_project_id: int, iid: int,
                        current: CurrentUser = Depends(require_permission(P.PROJECTS_VIEW)),
-                       db: AsyncSession = Depends(get_db_session)):
+                       db: AsyncSession = DB_SESSION):
     s = svc(db)
     inst = await s.primary_instance(current.org_id)
     async with s.client_for(current.user, inst) as gl:
@@ -306,7 +306,7 @@ async def issue_detail(gitlab_project_id: int, iid: int,
 async def merge_requests(gitlab_project_id: int, state: str | None = Query(None), labels: str | None = None,
                          page: int = Query(1, ge=1), per_page: int = Query(20, ge=1, le=100),
                          current: CurrentUser = Depends(require_permission(P.PROJECTS_VIEW)),
-                         db: AsyncSession = Depends(get_db_session)):
+                         db: AsyncSession = DB_SESSION):
     s = svc(db)
     inst = await s.primary_instance(current.org_id)
     async with s.client_for(current.user, inst) as gl:

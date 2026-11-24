@@ -11,7 +11,7 @@ from app.config import get_settings
 from app.core.exceptions import AuthenticationError, AuthorizationError
 from app.core.permissions import P
 from app.database.models import User, UserSession
-from app.database.session import get_db_session
+from app.database.session import DB_SESSION
 from app.modules.authentication.session_service import SessionService
 
 
@@ -43,7 +43,7 @@ def client_ip(request: Request) -> str | None:
     return request.client.host if request.client else None
 
 
-async def get_current_user(request: Request, db: AsyncSession = Depends(get_db_session)) -> CurrentUser:
+async def get_current_user(request: Request, db: AsyncSession = DB_SESSION) -> CurrentUser:
     settings = get_settings()
     token = request.cookies.get(settings.session_cookie_name)
     if not token:

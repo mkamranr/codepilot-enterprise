@@ -1,5 +1,6 @@
 from collections.abc import AsyncIterator
 
+from fastapi import Depends
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
@@ -50,7 +51,13 @@ async def dispose_engine() -> None:
 
 
 async def get_db_session() -> AsyncIterator[AsyncSession]:
-    """FastAPI dependency: one session per request; commit on success, rollback on error."""
+    """FastAPI dependency: one session per request; commit on success, rollback on error.
+
+    Declare it as ``db: AsyncSession = DB_SESSION`` (= ``Depends(get_db_session, scope="function")``) so the
+    commit happens *before* the
+    response is sent. With FastAPI's default ("request") the commit runs after the response, and a client
+    that acts on it immediately (OAuth callback, opening a just-created task) can miss the write.
+    """
     async with get_session_factory()() as session:
         try:
             yield session
@@ -58,3 +65,7 @@ async def get_db_session() -> AsyncIterator[AsyncSession]:
         except Exception:
             await session.rollback()
             raise
+
+
+# Shared dependency object: commit/rollback before the response is sent (see get_db_session).
+DB_SESSION = Depends(get_db_session, scope="function")

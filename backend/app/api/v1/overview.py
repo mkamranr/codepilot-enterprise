@@ -20,7 +20,7 @@ from app.database.models import (
     TaskEvent,
     User,
 )
-from app.database.session import get_db_session, get_session_factory
+from app.database.session import DB_SESSION, get_session_factory
 from app.dependencies import CurrentUser, get_current_user, require_permission
 from app.modules.approvals.policy_engine import PolicyService, describe_policy_for_ui
 from app.modules.engineering_tasks.insights import dashboard_insights
@@ -41,7 +41,7 @@ async def _usernames(db: AsyncSession, ids) -> dict:
 @router.get("/dashboard/summary")
 async def dashboard(period: str = Query("7d", pattern="^(7d|30d|90d)$"),
                     current: CurrentUser = Depends(require_permission(P.TASKS_VIEW)),
-                    db: AsyncSession = Depends(get_db_session)):
+                    db: AsyncSession = DB_SESSION):
     visible = TaskService(db).visible_tasks_query(current).subquery()
     counts = dict((await db.execute(select(visible.c.status, func.count()).group_by(visible.c.status))).all())
     total = sum(counts.values())
@@ -108,7 +108,7 @@ async def activity(project_id: uuid.UUID | None = None, task_id: uuid.UUID | Non
                    date_from: datetime | None = None, date_to: datetime | None = None,
                    page: int = Query(1, ge=1), per_page: int = Query(50, ge=1, le=200),
                    current: CurrentUser = Depends(require_permission(P.TASKS_VIEW)),
-                   db: AsyncSession = Depends(get_db_session)):
+                   db: AsyncSession = DB_SESSION):
     visible = TaskService(db).visible_tasks_query(current)
     if project_id:
         visible = visible.where(EngineeringTask.project_id == project_id)
@@ -143,7 +143,7 @@ async def activity(project_id: uuid.UUID | None = None, task_id: uuid.UUID | Non
 
 
 @router.get("/notifications")
-async def notifications(current: CurrentUser = Depends(get_current_user), db: AsyncSession = Depends(get_db_session)):
+async def notifications(current: CurrentUser = Depends(get_current_user), db: AsyncSession = DB_SESSION):
     rows = (await db.execute(select(Notification).where(Notification.user_id == current.id)
                              .order_by(Notification.created_at.desc()).limit(50))).scalars().all()
     unread = (await db.execute(select(func.count()).select_from(Notification).where(
@@ -154,7 +154,7 @@ async def notifications(current: CurrentUser = Depends(get_current_user), db: As
 
 
 @router.post("/notifications/read-all", response_model=OkResponse)
-async def read_all(current: CurrentUser = Depends(get_current_user), db: AsyncSession = Depends(get_db_session)):
+async def read_all(current: CurrentUser = Depends(get_current_user), db: AsyncSession = DB_SESSION):
     rows = (await db.execute(select(Notification).where(Notification.user_id == current.id,
                                                         Notification.read_at.is_(None)))).scalars()
     now = datetime.now(UTC)
@@ -166,7 +166,7 @@ async def read_all(current: CurrentUser = Depends(get_current_user), db: AsyncSe
 @router.get("/policies/effective")
 async def effective_policies(gitlab_project_id: int | None = None,
                              current: CurrentUser = Depends(require_permission(P.TASKS_CREATE)),
-                             db: AsyncSession = Depends(get_db_session)):
+                             db: AsyncSession = DB_SESSION):
     project_id = None
     if gitlab_project_id is not None:
         project, _, _ = await GitLabService(db, get_session_factory()).fetch_project(current.user, gitlab_project_id)

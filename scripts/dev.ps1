@@ -6,10 +6,11 @@
   .\scripts\dev.ps1 init        # install deps, create backend/.env with generated dev secrets
   .\scripts\dev.ps1 up          # services + migrations + API + worker + web, each in its own window
   .\scripts\dev.ps1 check       # lint, typecheck, tests, contract and air-gap checks (what CI should run)
+  .\scripts\dev.ps1 e2e         # browser end-to-end suite (built UI + real backend, fake GitLab/LLM, Chrome)
 
-  Individual pieces: services | migrate | api | worker | web | test | check
+  Individual pieces: services | migrate | api | worker | web | test | check | e2e
 #>
-param([Parameter(Position = 0)][ValidateSet("init", "up", "services", "migrate", "api", "worker", "web", "test", "check")][string]$Task = "up")
+param([Parameter(Position = 0)][ValidateSet("init", "up", "services", "migrate", "api", "worker", "web", "test", "check", "e2e")][string]$Task = "up")
 
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
@@ -72,7 +73,7 @@ switch ($Task) {
   }
   "check" {
     Push-Location $Backend
-    Invoke-Step { uv run ruff check . ..\scripts }
+    Invoke-Step { uv run ruff check . ..\scripts ..\evaluation }
     Invoke-Step { uv run pytest -q }
     Invoke-Step { uv run python ..\scripts\development\check_api_paths.py }
     Pop-Location
@@ -80,4 +81,5 @@ switch ($Task) {
     foreach ($s in "typecheck", "lint", "test", "build", "check:airgap") { Invoke-Step { npm run $s } }
     Pop-Location
   }
+  "e2e" { Push-Location $Backend; Invoke-Step { uv run python ..\scripts\e2e\run_e2e.py }; Pop-Location }
 }

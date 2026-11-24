@@ -4,7 +4,9 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
+from app.modules.administration import metrics_service  # noqa: F401 - registers the operational gauges
 from app.modules.administration.health_service import check_health
+from app.modules.security import events  # noqa: F401 - registers the security counters
 
 router = APIRouter(tags=["health"])
 

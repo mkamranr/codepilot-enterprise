@@ -14,50 +14,14 @@ from sqlalchemy import select
 from app.database.models import AgentConfiguration, AIProvider, ModelProfile, Organization
 from app.modules.execution.schemas import CommandResult, SandboxRequest, SandboxResult, TestCase
 from app.workflows.deps import WorkflowDeps
-from tests.conftest import GITLAB_API, load_fixture
+from tests.conftest import FIXTURES, GITLAB_API, load_fixture
 
 LLM_BASE = "http://llm.test/v1"
 
 
 # --------------------------------------------------------------------------- LLM
-DEFAULT_RESPONSES: dict[str, Any] = {
-    "RepositoryAnalysis": {"project_type": "python-service", "languages": ["python"], "frameworks": [],
-                           "test_frameworks": ["pytest"], "test_locations": ["tests/"],
-                           "repository_summary": "Billing service with discount calculation."},
-    "IssueAnalysis": {"problem_statement": "Discounts above 100% produce negative invoice totals.",
-                      "expected_behavior": "Total is never negative.", "actual_behavior": "Total becomes negative.",
-                      "related_files": ["billing/discounts.py"],
-                      "root_cause_hypotheses": [{"hypothesis": "percent is not clamped", "confidence": "high",
-                                                 "evidence": ["billing/discounts.py:2"]}],
-                      "verified_facts": ["apply_discount does not validate percent"],
-                      "assumptions": ["Negative percentages are also invalid"], "investigation_confidence": "high"},
-    "ArchitectureAnalysis": {"architecture_assessment": "Single pure function.",
-                             "proposed_solution": "Clamp percent to the range 0..100.",
-                             "files_likely_to_change": ["billing/discounts.py", "tests/test_discounts.py"]},
-    "ImplementationPlan": {"summary": "Clamp discount percentage to 0..100 and add regression tests.",
-                           "steps": [{"step": 1, "description": "Clamp percent in apply_discount",
-                                      "files": ["billing/discounts.py"]},
-                                     {"step": 2, "description": "Add regression test",
-                                      "files": ["tests/test_discounts.py"]}],
-                           "risks": ["Callers relying on negative totals"],
-                           "acceptance_criteria": ["Discounts above 100% produce a total of 0"]},
-    "CodingOutput": {"summary": "Clamp percent and add a test.", "changes": [
-        {"path": "billing/discounts.py", "action": "modify", "explanation": "Clamp the percentage.",
-         "edits": [{"search": "    return total - total * percent / 100",
-                    "replace": "    percent = max(0, min(percent, 100))\n    return total - total * percent / 100"}]},
-        {"path": "tests/test_discounts.py", "action": "modify", "explanation": "Regression test.",
-         "edits": [{"search": "    assert apply_discount(100, 10) == 90",
-                    "replace": "    assert apply_discount(100, 10) == 90\n\n\ndef test_discount_capped():\n"
-                               "    assert apply_discount(100, 150) == 0"}]},
-    ]},
-    "TestAnalysis": {"summary": "Regression test still fails.", "failures": [
-        {"check": "pytest", "cause": "assertion error", "suggested_fix": "fix clamp",
-         "files": ["billing/discounts.py"]}], "failure_source": "change", "recommended_next_action": "fix_code"},
-    "ReviewOutput": {"summary": "Small, correct change.", "verdict": "approve", "findings": [
-        {"severity": "low", "category": "style", "confirmed": True, "file_path": "billing/discounts.py",
-         "line_number": 2, "title": "Consider a constant", "description": "100 is a magic number.",
-         "recommendation": "Introduce MAX_PERCENT."}]},
-}
+# Canned structured outputs per response schema, shared with the E2E stack (scripts/e2e).
+DEFAULT_RESPONSES: dict[str, Any] = json.loads((FIXTURES / "llm" / "engineering_task.json").read_text(encoding="utf-8"))
 
 
 @dataclass

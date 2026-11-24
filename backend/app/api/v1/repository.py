@@ -16,7 +16,7 @@ from app.core.exceptions import ApplicationError, NotFoundError
 from app.core.permissions import P
 from app.core.rate_limit import rate_limit
 from app.database.models import EngineeringTask, Project, TaskArtifact
-from app.database.session import get_db_session, get_session_factory
+from app.database.session import DB_SESSION, get_session_factory
 from app.dependencies import CurrentUser, client_ip, get_dispatcher, require_permission
 from app.modules.gitlab.service import GitLabService
 from app.modules.repository_intelligence.indexer import last_completed
@@ -67,7 +67,7 @@ class IndexRequest(BaseModel):
 @router.post("/{project_id}/index", status_code=202, dependencies=[rate_limit("10/minute", "repository.index")])
 async def start_index(project_id: uuid.UUID, body: IndexRequest, request: Request,
                       current: CurrentUser = Depends(require_permission(P.PROJECTS_VIEW, P.TASKS_CREATE)),
-                      db: AsyncSession = Depends(get_db_session), dispatcher=Depends(get_dispatcher)):
+                      db: AsyncSession = DB_SESSION, dispatcher=Depends(get_dispatcher)):
     project = await _project(db, current, project_id)
     run = await request_index(db, project=project, user=current.user, branch=_branch(project, body.branch),
                               full=body.full, ip=client_ip(request))
@@ -78,7 +78,7 @@ async def start_index(project_id: uuid.UUID, body: IndexRequest, request: Reques
 
 @router.get("/{project_id}/index/status")
 async def index_status(project_id: uuid.UUID, branch: str | None = None, current: CurrentUser = VIEW,
-                       db: AsyncSession = Depends(get_db_session)):
+                       db: AsyncSession = DB_SESSION):
     project = await _project(db, current, project_id)
     b = _branch(project, branch)
     settings = await get_indexing_settings(db, current.org_id)
@@ -95,7 +95,7 @@ async def index_status(project_id: uuid.UUID, branch: str | None = None, current
 
 @router.get("/{project_id}/index/history")
 async def index_history(project_id: uuid.UUID, branch: str | None = None, limit: int = Query(30, ge=1, le=200),
-                        current: CurrentUser = VIEW, db: AsyncSession = Depends(get_db_session)):
+                        current: CurrentUser = VIEW, db: AsyncSession = DB_SESSION):
     project = await _project(db, current, project_id)
     return {"items": await history(db, project.id, branch, limit)}
 
@@ -112,7 +112,7 @@ class SearchRequest(BaseModel):
 
 @router.post("/{project_id}/search", dependencies=[rate_limit("120/minute", "repository.search")])
 async def search(project_id: uuid.UUID, body: SearchRequest, current: CurrentUser = VIEW,
-                 db: AsyncSession = Depends(get_db_session)):
+                 db: AsyncSession = DB_SESSION):
     project = await _project(db, current, project_id)
     b = _branch(project, body.branch)
     done = await _indexed(db, project, b)
@@ -130,7 +130,7 @@ async def search(project_id: uuid.UUID, body: SearchRequest, current: CurrentUse
 @router.get("/{project_id}/symbols")
 async def symbols(project_id: uuid.UUID, q: str = Query("", max_length=500), kind: str | None = None,
                   branch: str | None = None, path_prefix: str | None = None, limit: int = Query(50, ge=1, le=500),
-                  current: CurrentUser = VIEW, db: AsyncSession = Depends(get_db_session)):
+                  current: CurrentUser = VIEW, db: AsyncSession = DB_SESSION):
     project = await _project(db, current, project_id)
     b = _branch(project, branch)
     done = await _indexed(db, project, b)
@@ -143,7 +143,7 @@ async def symbols(project_id: uuid.UUID, q: str = Query("", max_length=500), kin
 @router.get("/{project_id}/dependencies")
 async def dependencies(project_id: uuid.UUID, path: str = Query(..., min_length=1, max_length=2000),
                        branch: str | None = None, current: CurrentUser = VIEW,
-                       db: AsyncSession = Depends(get_db_session)):
+                       db: AsyncSession = DB_SESSION):
     project = await _project(db, current, project_id)
     b = _branch(project, branch)
     done = await _indexed(db, project, b)
@@ -153,7 +153,7 @@ async def dependencies(project_id: uuid.UUID, path: str = Query(..., min_length=
 
 @router.get("/{project_id}/repository-summary")
 async def repository_summary(project_id: uuid.UUID, branch: str | None = None, current: CurrentUser = VIEW,
-                             db: AsyncSession = Depends(get_db_session)):
+                             db: AsyncSession = DB_SESSION):
     project = await _project(db, current, project_id)
     b = _branch(project, branch)
     done = await last_completed(db, project.id, b)

@@ -236,33 +236,25 @@ docker ps --filter "label=codepilot.sandbox"         # sandbox containers while 
 
 ## 8. Operations
 
-**Update to the latest code**
-```bash
-cd /opt/codepilot
-git pull
-docker compose build && make sandbox-images
-docker compose up -d          # migrations run automatically
-```
-Running tasks resume from their last LangGraph checkpoint after a restart. The scheduler re-queues stalled tasks. You can also trigger recovery from Admin Settings → Configuration → General.
+Day-2 operations are in **[OPERATIONS.md](OPERATIONS.md)**:
+- monitoring dashboards and alerts
+- backups, restore checks and restores
+- upgrades, scaling, recovery after restarts, key rotation
+- an incident checklist
 
-**Backup**
-```bash
-docker compose exec -T postgres pg_dump -U codepilot codepilot | gzip > codepilot-$(date +%F).sql.gz
-```
-Keep a copy of `.env`, especially `ENCRYPTION_KEY`, with the backup. Repository clones and sandbox workspaces are disposable.
+The essentials:
 
-**Restore**
 ```bash
-gunzip -c codepilot-YYYY-MM-DD.sql.gz | docker compose exec -T postgres psql -U codepilot codepilot
+make backup                                   # PostgreSQL dump + .env copy -> /var/backups/codepilot/...
+make restore-verify FROM=<backup dir>         # test a backup without touching the live system
+make monitoring                               # Prometheus + Grafana (dashboards provisioned automatically)
+
+git pull && docker compose build && make sandbox-images && docker compose up -d   # update (back up first)
 ```
 
-**Rotate the encryption key**
-1. In `.env`, move the current `ENCRYPTION_KEY` value into `ENCRYPTION_KEYS_PREVIOUS` and set a new `ENCRYPTION_KEY`.
-2. Run `docker compose up -d`.
-3. Run `docker compose exec backend python -m app.manage rotate-secrets`. This re-encrypts every stored secret: GitLab OAuth secret, users' GitLab tokens and provider API keys.
-4. **Audit Logs → Security monitoring** should show *All stored secrets use the primary key*. Then remove the old key from `ENCRYPTION_KEYS_PREVIOUS` and run `docker compose up -d` again.
-
-**Metrics:** the backend serves Prometheus metrics at `http://backend:8000/metrics` on the internal network only (nginx doesn't proxy it). Security events are counted in `codepilot_security_events_total{event=...}`. Set `METRICS_TOKEN` to require a bearer token.
+Running tasks resume from their last LangGraph checkpoint after any restart, and the scheduler re-queues stalled
+tasks. Keep `.env` (especially `ENCRYPTION_KEY`) with your backups. Without it, stored GitLab tokens and API keys
+cannot be decrypted.
 
 **Stop:** `docker compose down`. Data volumes are kept; `docker compose down -v` deletes them.
 

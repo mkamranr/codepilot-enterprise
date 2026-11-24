@@ -12,6 +12,7 @@ __pycache__/
 .ruff_cache/
 .pytest-pg/
 .dev-pg/
+.e2e-pg/
 
 # node
 node_modules/
@@ -29,3 +30,6 @@ data/
 .idea/
 .DS_Store
 Thumbs.db
+
+# evaluation runs (keep reports you want to publish by copying them elsewhere)
+evaluation/reports/

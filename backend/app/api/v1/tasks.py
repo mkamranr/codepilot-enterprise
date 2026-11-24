@@ -34,7 +34,7 @@ from app.database.models import (
     TestRun,
     User,
 )
-from app.database.session import get_db_session, get_session_factory
+from app.database.session import DB_SESSION, get_session_factory
 from app.dependencies import CurrentUser, client_ip, get_dispatcher, require_permission
 from app.modules.engineering_tasks.service import TaskCreate, TaskService, TaskUpdate
 
@@ -54,7 +54,7 @@ async def _full(db: AsyncSession, task: EngineeringTask) -> dict:
 @router.post("", status_code=201, dependencies=[rate_limit("30/minute", "tasks.create")])
 async def create_task(body: TaskCreate, request: Request,
                       current: CurrentUser = Depends(require_permission(P.TASKS_CREATE)),
-                      db: AsyncSession = Depends(get_db_session), dispatcher=Depends(get_dispatcher)):
+                      db: AsyncSession = DB_SESSION, dispatcher=Depends(get_dispatcher)):
     task = await TaskService(db, dispatcher).create(current, body, client_ip(request))
     await db.commit()
     return await _full(db, task)
@@ -66,7 +66,7 @@ async def list_tasks(status: str | None = None, project_id: uuid.UUID | None = N
                      search: str | None = Query(None, max_length=200), page: int = Query(1, ge=1),
                      per_page: int = Query(20, ge=1, le=100),
                      current: CurrentUser = Depends(require_permission(P.TASKS_VIEW)),
-                     db: AsyncSession = Depends(get_db_session)):
+                     db: AsyncSession = DB_SESSION):
     q = TaskService(db).visible_tasks_query(current)
     if status:
         q = q.where(EngineeringTask.status.in_(status.split(",")))
@@ -93,14 +93,14 @@ async def _task(db, current, task_id) -> EngineeringTask:
 
 @router.get("/{task_id}")
 async def get_task(task_id: uuid.UUID, current: CurrentUser = Depends(require_permission(P.TASKS_VIEW)),
-                   db: AsyncSession = Depends(get_db_session)):
+                   db: AsyncSession = DB_SESSION):
     return await _full(db, await _task(db, current, task_id))
 
 
 @router.patch("/{task_id}")
 async def update_task(task_id: uuid.UUID, body: TaskUpdate,
                       current: CurrentUser = Depends(require_permission(P.TASKS_CREATE)),
-                      db: AsyncSession = Depends(get_db_session)):
+                      db: AsyncSession = DB_SESSION):
     svc = TaskService(db)
     task = await svc.update(current, await svc.get_for_user(current, task_id), body)
     await db.commit()
@@ -109,7 +109,7 @@ async def update_task(task_id: uuid.UUID, body: TaskUpdate,
 
 @router.post("/{task_id}/start")
 async def start_task(task_id: uuid.UUID, current: CurrentUser = Depends(require_permission(P.TASKS_CREATE)),
-                     db: AsyncSession = Depends(get_db_session), dispatcher=Depends(get_dispatcher)):
+                     db: AsyncSession = DB_SESSION, dispatcher=Depends(get_dispatcher)):
     svc = TaskService(db, dispatcher)
     task = await svc.get_for_user(current, task_id)
     await svc.start(current, task)
@@ -120,7 +120,7 @@ async def start_task(task_id: uuid.UUID, current: CurrentUser = Depends(require_
 @router.post("/{task_id}/cancel")
 async def cancel_task(task_id: uuid.UUID, request: Request,
                       current: CurrentUser = Depends(require_permission(P.TASKS_CANCEL)),
-                      db: AsyncSession = Depends(get_db_session)):
+                      db: AsyncSession = DB_SESSION):
     svc = TaskService(db)
     task = await svc.get_for_user(current, task_id)
     await svc.cancel(current, task, client_ip(request))
@@ -131,7 +131,7 @@ async def cancel_task(task_id: uuid.UUID, request: Request,
 @router.post("/{task_id}/retry")
 async def retry_task(task_id: uuid.UUID, request: Request,
                      current: CurrentUser = Depends(require_permission(P.TASKS_CREATE)),
-                     db: AsyncSession = Depends(get_db_session), dispatcher=Depends(get_dispatcher)):
+                     db: AsyncSession = DB_SESSION, dispatcher=Depends(get_dispatcher)):
     svc = TaskService(db, dispatcher)
     task = await svc.get_for_user(current, task_id)
     await svc.retry(current, task, client_ip(request))
@@ -142,7 +142,7 @@ async def retry_task(task_id: uuid.UUID, request: Request,
 @router.get("/{task_id}/events")
 async def task_events(task_id: uuid.UUID, after: int = Query(0, ge=0), limit: int = Query(500, ge=1, le=2000),
                       current: CurrentUser = Depends(require_permission(P.TASKS_VIEW)),
-                      db: AsyncSession = Depends(get_db_session)):
+                      db: AsyncSession = DB_SESSION):
     await _task(db, current, task_id)
     rows = (await db.execute(select(TaskEvent).where(TaskEvent.task_id == task_id, TaskEvent.sequence > after)
                              .order_by(TaskEvent.sequence).limit(limit))).scalars()
@@ -153,7 +153,7 @@ async def task_events(task_id: uuid.UUID, after: int = Query(0, ge=0), limit: in
 async def task_logs(task_id: uuid.UUID, search: str | None = Query(None, max_length=200),
                     level: str | None = None, agent: str | None = None,
                     current: CurrentUser = Depends(require_permission(P.TASKS_VIEW)),
-                    db: AsyncSession = Depends(get_db_session)):
+                    db: AsyncSession = DB_SESSION):
     await _task(db, current, task_id)
     q = select(TaskEvent).where(TaskEvent.task_id == task_id)
     if search:
@@ -169,7 +169,7 @@ async def task_logs(task_id: uuid.UUID, search: str | None = Query(None, max_len
 @router.get("/{task_id}/events/stream")
 async def stream_events(task_id: uuid.UUID, request: Request, after: int | None = Query(None, ge=0),
                         current: CurrentUser = Depends(require_permission(P.TASKS_VIEW)),
-                        db: AsyncSession = Depends(get_db_session)):
+                        db: AsyncSession = DB_SESSION):
     """SSE delivery of persisted task events. Resumable via Last-Event-ID (= event sequence)."""
     await _task(db, current, task_id)
     header = request.headers.get("last-event-id")
@@ -217,7 +217,7 @@ async def iter_task_events(sf, redis, task_id: uuid.UUID, last: int, is_disconne
 
 @router.get("/{task_id}/artifacts")
 async def artifacts(task_id: uuid.UUID, current: CurrentUser = Depends(require_permission(P.TASKS_VIEW)),
-                    db: AsyncSession = Depends(get_db_session)):
+                    db: AsyncSession = DB_SESSION):
     await _task(db, current, task_id)
     rows = (await db.execute(select(TaskArtifact).where(TaskArtifact.task_id == task_id)
                              .order_by(TaskArtifact.kind, TaskArtifact.iteration))).scalars()
@@ -230,7 +230,7 @@ async def artifacts(task_id: uuid.UUID, current: CurrentUser = Depends(require_p
 
 @router.get("/{task_id}/plan")
 async def plan(task_id: uuid.UUID, current: CurrentUser = Depends(require_permission(P.TASKS_VIEW)),
-               db: AsyncSession = Depends(get_db_session)):
+               db: AsyncSession = DB_SESSION):
     await _task(db, current, task_id)
     versions = (await db.execute(select(TaskArtifact).where(
         TaskArtifact.task_id == task_id, TaskArtifact.kind == "implementation_plan")
@@ -249,7 +249,7 @@ async def plan(task_id: uuid.UUID, current: CurrentUser = Depends(require_permis
 @router.get("/{task_id}/changes")
 async def changes(task_id: uuid.UUID, iteration: int | None = None,
                   current: CurrentUser = Depends(require_permission(P.TASKS_VIEW)),
-                  db: AsyncSession = Depends(get_db_session)):
+                  db: AsyncSession = DB_SESSION):
     await _task(db, current, task_id)
     iterations = sorted({i for (i,) in (await db.execute(
         select(CodeChange.iteration).where(CodeChange.task_id == task_id).distinct())).all()})
@@ -265,7 +265,7 @@ async def changes(task_id: uuid.UUID, iteration: int | None = None,
 @router.get("/{task_id}/changes/{change_id}")
 async def change_detail(task_id: uuid.UUID, change_id: uuid.UUID,
                         current: CurrentUser = Depends(require_permission(P.TASKS_VIEW)),
-                        db: AsyncSession = Depends(get_db_session)):
+                        db: AsyncSession = DB_SESSION):
     await _task(db, current, task_id)
     c = await db.get(CodeChange, change_id)
     if c is None or c.task_id != task_id:
@@ -275,7 +275,7 @@ async def change_detail(task_id: uuid.UUID, change_id: uuid.UUID,
 
 @router.get("/{task_id}/tests")
 async def tests(task_id: uuid.UUID, current: CurrentUser = Depends(require_permission(P.TASKS_VIEW)),
-                db: AsyncSession = Depends(get_db_session)):
+                db: AsyncSession = DB_SESSION):
     await _task(db, current, task_id)
     rows = (await db.execute(select(TestRun).where(TestRun.task_id == task_id)
                              .order_by(TestRun.iteration.desc(), TestRun.created_at))).scalars()
@@ -284,7 +284,7 @@ async def tests(task_id: uuid.UUID, current: CurrentUser = Depends(require_permi
 
 @router.get("/{task_id}/review")
 async def review(task_id: uuid.UUID, current: CurrentUser = Depends(require_permission(P.REVIEWS_VIEW)),
-                 db: AsyncSession = Depends(get_db_session)):
+                 db: AsyncSession = DB_SESSION):
     await _task(db, current, task_id)
     rows = (await db.execute(select(CodeReview).where(CodeReview.task_id == task_id)
                              .order_by(CodeReview.iteration.desc()))).scalars().all()
@@ -295,7 +295,7 @@ async def review(task_id: uuid.UUID, current: CurrentUser = Depends(require_perm
 
 @router.get("/{task_id}/agents")
 async def agents(task_id: uuid.UUID, current: CurrentUser = Depends(require_permission(P.TASKS_VIEW)),
-                 db: AsyncSession = Depends(get_db_session)):
+                 db: AsyncSession = DB_SESSION):
     await _task(db, current, task_id)
     rows = (await db.execute(select(AgentExecution).where(AgentExecution.task_id == task_id)
                              .order_by(AgentExecution.started_at))).scalars()
@@ -304,7 +304,7 @@ async def agents(task_id: uuid.UUID, current: CurrentUser = Depends(require_perm
 
 @router.get("/{task_id}/merge-request")
 async def merge_request(task_id: uuid.UUID, current: CurrentUser = Depends(require_permission(P.TASKS_VIEW)),
-                        db: AsyncSession = Depends(get_db_session)):
+                        db: AsyncSession = DB_SESSION):
     await _task(db, current, task_id)
     from app.api.schemas.tasks import mr_out
 

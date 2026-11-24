@@ -1,0 +1,24 @@
+{
+  "CodingOutput": {
+    "summary": "Wrong fix that also breaks validation.",
+    "changes": [
+      {
+        "path": "listing/pagination.py",
+        "action": "modify",
+        "explanation": "Off by one.",
+        "edits": [
+          {
+            "search": "    if page < 1:\n        raise ValueError(\"page starts at 1\")\n",
+            "replace": ""
+          }
+        ]
+      },
+      {
+        "path": "docs/notes.md",
+        "action": "create",
+        "content": "unrelated file\n",
+        "explanation": "Unnecessary."
+      }
+    ]
+  }
+}

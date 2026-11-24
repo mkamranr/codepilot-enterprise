@@ -1,0 +1,19 @@
+id: 05-sql-fix
+title: Customer search breaks on apostrophes and is injectable
+category: Fix an SQL query
+task_type: bug_fix
+description: |
+  Searching customers for "O'Brien" raises `sqlite3.OperationalError`, and support found that a search for
+  `' OR '1'='1` returns every customer. `store/customers.py` builds SQL with string formatting.
+  Fix `search_customers` and `customers_in_city` to use bound parameters. Keep the behaviour: case-insensitive
+  substring match on name, ordered by name, optional `limit`.
+  Characters a user types are matched literally, including the LIKE wildcards `%` and `_`.
+acceptance_criteria:
+  - names containing quotes can be searched
+  - injection payloads are treated as plain text
+  - results are still ordered by name and respect limit
+expected:
+  required_files: [store/customers.py]
+  allowed_files: [store/*.py, tests/*.py]
+hidden_tests: python -m pytest -q -p no:cacheprovider hidden_tests
+visible_tests: python -m pytest -q -p no:cacheprovider tests

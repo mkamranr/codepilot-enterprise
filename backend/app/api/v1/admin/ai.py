@@ -12,7 +12,7 @@ from app.core.encryption import get_cipher
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
 from app.core.permissions import P
 from app.database.models import AgentConfiguration, AIProvider, ModelProfile, PromptVersion, User
-from app.database.session import get_db_session
+from app.database.session import DB_SESSION
 from app.dependencies import CurrentUser, client_ip, require_permission
 from app.modules.administration.configuration_service import record_config_change, snapshot
 from app.modules.ai_providers.model_registry import provider_spec
@@ -61,7 +61,7 @@ def _apply_provider(p: AIProvider, body: ProviderIn) -> None:
 
 
 @router.get("/ai/providers")
-async def list_providers(current: CurrentUser = VIEW, db: AsyncSession = Depends(get_db_session)):
+async def list_providers(current: CurrentUser = VIEW, db: AsyncSession = DB_SESSION):
     rows = (await db.execute(select(AIProvider).where(AIProvider.organization_id == current.org_id)
                              .order_by(AIProvider.name))).scalars()
     return [provider_out(p) for p in rows]
@@ -69,7 +69,7 @@ async def list_providers(current: CurrentUser = VIEW, db: AsyncSession = Depends
 
 @router.post("/ai/providers", status_code=201)
 async def create_provider(body: ProviderIn, request: Request, current: CurrentUser = MANAGE,
-                          db: AsyncSession = Depends(get_db_session)):
+                          db: AsyncSession = DB_SESSION):
     p = AIProvider(organization_id=current.org_id, name=body.name, base_url="")
     _apply_provider(p, body)
     db.add(p)
@@ -81,7 +81,7 @@ async def create_provider(body: ProviderIn, request: Request, current: CurrentUs
 
 @router.put("/ai/providers/{pid}")
 async def update_provider(pid: uuid.UUID, body: ProviderIn, request: Request, current: CurrentUser = MANAGE,
-                          db: AsyncSession = Depends(get_db_session)):
+                          db: AsyncSession = DB_SESSION):
     p = await _provider(db, current, pid)
     _apply_provider(p, body)
     await db.flush()
@@ -92,7 +92,7 @@ async def update_provider(pid: uuid.UUID, body: ProviderIn, request: Request, cu
 
 @router.delete("/ai/providers/{pid}", response_model=OkResponse)
 async def delete_provider(pid: uuid.UUID, request: Request, current: CurrentUser = MANAGE,
-                          db: AsyncSession = Depends(get_db_session)):
+                          db: AsyncSession = DB_SESSION):
     p = await _provider(db, current, pid)
     in_use = (await db.execute(select(func.count()).select_from(ModelProfile)
                                .where(ModelProfile.provider_id == p.id))).scalar_one()
@@ -110,7 +110,7 @@ class ProviderTest(BaseModel):
 
 @router.post("/ai/providers/{pid}/test")
 async def test_provider(pid: uuid.UUID, body: ProviderTest | None = None, current: CurrentUser = MANAGE,
-                        db: AsyncSession = Depends(get_db_session)):
+                        db: AsyncSession = DB_SESSION):
     p = await _provider(db, current, pid)
     async with OpenAICompatibleClient(provider_spec(p)) as c:
         result = await c.test_connection(body.model if body else None)
@@ -156,7 +156,7 @@ async def _apply_profile(db, current, m: ModelProfile, body: ModelProfileIn) -> 
 
 
 @router.get("/ai/models")
-async def list_profiles(current: CurrentUser = VIEW, db: AsyncSession = Depends(get_db_session)):
+async def list_profiles(current: CurrentUser = VIEW, db: AsyncSession = DB_SESSION):
     rows = (await db.execute(select(ModelProfile).where(ModelProfile.organization_id == current.org_id)
                              .order_by(ModelProfile.name))).scalars()
     return [profile_out(m) for m in rows]
@@ -164,7 +164,7 @@ async def list_profiles(current: CurrentUser = VIEW, db: AsyncSession = Depends(
 
 @router.post("/ai/models", status_code=201)
 async def create_profile(body: ModelProfileIn, request: Request, current: CurrentUser = MANAGE,
-                         db: AsyncSession = Depends(get_db_session)):
+                         db: AsyncSession = DB_SESSION):
     m = ModelProfile(organization_id=current.org_id)
     await _apply_profile(db, current, m, body)
     db.add(m)
@@ -180,7 +180,7 @@ async def create_profile(body: ModelProfileIn, request: Request, current: Curren
 
 @router.put("/ai/models/{mid}")
 async def update_profile(mid: uuid.UUID, body: ModelProfileIn, request: Request, current: CurrentUser = MANAGE,
-                         db: AsyncSession = Depends(get_db_session)):
+                         db: AsyncSession = DB_SESSION):
     m = await db.get(ModelProfile, mid)
     if m is None or m.organization_id != current.org_id:
         raise NotFoundError("Model profile not found.")
@@ -193,7 +193,7 @@ async def update_profile(mid: uuid.UUID, body: ModelProfileIn, request: Request,
 
 @router.delete("/ai/models/{mid}", response_model=OkResponse)
 async def delete_profile(mid: uuid.UUID, request: Request, current: CurrentUser = MANAGE,
-                         db: AsyncSession = Depends(get_db_session)):
+                         db: AsyncSession = DB_SESSION):
     m = await db.get(ModelProfile, mid)
     if m is None or m.organization_id != current.org_id:
         raise NotFoundError("Model profile not found.")
@@ -227,7 +227,7 @@ async def _active_prompt(db, agent_id) -> PromptVersion | None:
 
 
 @router.get("/agents")
-async def list_agents(current: CurrentUser = VIEW, db: AsyncSession = Depends(get_db_session)):
+async def list_agents(current: CurrentUser = VIEW, db: AsyncSession = DB_SESSION):
     rows = (await db.execute(select(AgentConfiguration).where(AgentConfiguration.organization_id == current.org_id)
                              .order_by(AgentConfiguration.created_at))).scalars().all()
     active = {p.agent_id: p for p in (await db.execute(select(PromptVersion).where(
@@ -251,7 +251,7 @@ class AgentIn(BaseModel):
 
 @router.put("/agents/{aid}")
 async def update_agent(aid: uuid.UUID, body: AgentIn, request: Request, current: CurrentUser = MANAGE,
-                       db: AsyncSession = Depends(get_db_session)):
+                       db: AsyncSession = DB_SESSION):
     a = await _agent(db, current, aid)
     if body.model_profile_id:
         m = await db.get(ModelProfile, body.model_profile_id)
@@ -273,7 +273,7 @@ async def update_agent(aid: uuid.UUID, body: AgentIn, request: Request, current:
 
 
 @router.get("/agents/{aid}/prompts")
-async def prompt_versions(aid: uuid.UUID, current: CurrentUser = VIEW, db: AsyncSession = Depends(get_db_session)):
+async def prompt_versions(aid: uuid.UUID, current: CurrentUser = VIEW, db: AsyncSession = DB_SESSION):
     await _agent(db, current, aid)
     rows = (await db.execute(select(PromptVersion, User.username).outerjoin(User, User.id == PromptVersion.created_by)
                              .where(PromptVersion.agent_id == aid).order_by(PromptVersion.version.desc()))).all()
@@ -299,7 +299,7 @@ def validate_prompt(content: str) -> None:
 
 @router.post("/agents/{aid}/prompts", status_code=201)
 async def create_prompt(aid: uuid.UUID, body: PromptIn, request: Request, current: CurrentUser = MANAGE,
-                        db: AsyncSession = Depends(get_db_session)):
+                        db: AsyncSession = DB_SESSION):
     a = await _agent(db, current, aid)
     validate_prompt(body.content)
     latest = (await db.execute(select(func.max(PromptVersion.version)).where(PromptVersion.agent_id == aid))).scalar()
@@ -318,7 +318,7 @@ async def create_prompt(aid: uuid.UUID, body: PromptIn, request: Request, curren
 
 @router.post("/agents/{aid}/prompts/{version}/activate", response_model=OkResponse)
 async def activate_prompt(aid: uuid.UUID, version: int, request: Request, current: CurrentUser = MANAGE,
-                          db: AsyncSession = Depends(get_db_session)):
+                          db: AsyncSession = DB_SESSION):
     a = await _agent(db, current, aid)
     target = (await db.execute(select(PromptVersion).where(PromptVersion.agent_id == aid,
                                                            PromptVersion.version == version))).scalar_one_or_none()

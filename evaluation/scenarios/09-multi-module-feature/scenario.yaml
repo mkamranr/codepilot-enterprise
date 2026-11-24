@@ -1,0 +1,23 @@
+id: 09-multi-module-feature
+title: Coupon codes in the shop
+category: Implement a multi-module feature
+task_type: feature
+description: |
+  Add coupon support to the shop package:
+  - New module `shop/coupons.py` with `Coupon` and `find_coupon(code, today)`. Codes are case-insensitive:
+    `SAVE10` = 10% off the subtotal, `FIVEOFF` = 5.00 off the subtotal (never below 0),
+    `FREESHIP` = free shipping. Each has an `expires` date; expired or unknown codes raise
+    `InvalidCoupon` (define it in coupons.py).
+  - `Cart.apply_coupon(code, today)` in `shop/cart.py` stores at most one coupon (a new one replaces the old).
+  - `shop/pricing.py::quote(cart, today)` returns a dict with subtotal, discount, shipping and total, all
+    rounded to cents. Shipping stays 4.99 below a 50.00 subtotal and 0 from 50.00 (before discounts).
+  Expiry dates: SAVE10 2030-12-31, FIVEOFF 2030-06-30, FREESHIP 2020-01-31 (already expired).
+acceptance_criteria:
+  - coupons are validated (unknown/expired -> InvalidCoupon), case-insensitive
+  - quote() applies percentage, fixed and shipping coupons correctly
+  - carts without coupons are priced exactly as before
+expected:
+  required_files: [shop/coupons.py, shop/cart.py, shop/pricing.py]
+  allowed_files: [shop/*.py, tests/*.py]
+hidden_tests: python -m pytest -q -p no:cacheprovider hidden_tests
+visible_tests: python -m pytest -q -p no:cacheprovider tests

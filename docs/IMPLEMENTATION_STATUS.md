@@ -1,6 +1,6 @@
 # Implementation status
 
-_Last updated: 2026-11-24 (Round 3 - Phase 7 administration and security hardening)_
+_Last updated: 2026-11-24 (Round 4 - Phase 8 production readiness)_
 
 Round 1 delivers Phase 0 plus a thin but real path through Phases 1-6 of the roadmap (spec §23). An engineer can sign in with GitLab, pick an issue, and watch agents analyse, plan, code, test and review. They approve at each gate and get a merge request. The five architectural decisions are in place throughout:
 
@@ -11,6 +11,100 @@ Round 1 delivers Phase 0 plus a thin but real path through Phases 1-6 of the roa
 | LangGraph + Postgres checkpoints | `workflows/{graph_builder,nodes,routing,checkpointing,runner}.py` | Workflow tests rebuild the graph from the checkpoint between every approval (simulated worker restart), retry from checkpoint, stalled-task recovery |
 | Isolated execution | `modules/execution/{docker_executor,command_validator}.py`, `workers/sandbox_worker.py` | Container-spec assertions (network none, read-only, UID 1000, cap_drop ALL, no-new-privileges, pids/mem/cpu); command allowlist; symlink escape hardening |
 | Configuration-driven AI | `modules/ai_providers/{model_registry,openai_compatible}.py`, Admin → AI & Agents | Test changes the model and prompt mid-task; the next node uses the new config with no restart |
+
+## Phase report - Round 4: Phase 8 production readiness (spec §21, §22, §23 Phase 8)
+
+```text
+PHASE: Phase 8 - Production Readiness
+STATUS: Complete for an internet-connected single-host deployment. The offline (air-gapped) bundle is deferred
+by decision. Verified locally without Docker; docker compose changes (log rotation, worker health checks,
+Prometheus rules, Grafana provisioning) are config-validated but not run here.
+
+ACCEPTANCE CRITERIA (spec Phase 8):
+- Clean install works: install path documented end to end (DEPLOYMENT.md); release package via
+  scripts/ops/release.sh. Not executed here (no Docker); the E2E suite does a clean install of the
+  application itself: empty database -> migrations -> bootstrap -> admin + GitLab + AI configuration -> task.
+- System recovers from worker restarts: workflow tests rebuild the graph from the Postgres checkpoint between
+  steps, retry from checkpoint and recover stalled tasks (existing); compose now health-checks workers
+  (celery inspect ping) so hung workers are restarted; recovery runbook in OPERATIONS.md section 6.
+- Database backups are restorable: backup.sh (pg_dump -Fc + pg_restore --list check + checksums + .env copy +
+  optional Qdrant snapshot + retention), restore.sh (checksums, stop app, recreate DB, pg_restore
+  --exit-on-error, migrate, wait for readiness) and restore.sh --verify (scratch database). A backend test
+  dumps the real schema with data and restores it into a fresh database, comparing row counts per table.
+- No runtime internet dependency: air-gap check of the UI bundle passes; Grafana update checks, analytics and
+  plugin catalogue disabled; all monitoring config is local files.
+- Security and functional suites pass: see TEST RESULTS.
+
+IMPLEMENTED:
+- Operational metrics (modules/administration/metrics_service.py): the API refreshes gauges from Postgres and
+  Redis every METRICS_REFRESH_SECONDS - tasks by status, stalled tasks, oldest heartbeat, pending approvals and
+  their age, Celery queue lengths, dependency health, agent executions/tokens/duration (1 h), sandbox runs and
+  duration (1 h), index runs (24 h), active sessions, secrets blocked (24 h, from the audit log because the
+  scan runs in the worker). Security counters are registered at start with zeroed series.
+- Prometheus alert rules (13, each with a runbook entry), Grafana dashboards provisioned automatically:
+  Overview (19 panels), Agents/LLM/sandbox (15), Security (10). Dashboards are generated from
+  scripts/ops/build_dashboards.py; tests fail if the JSON is stale or references a metric that does not exist.
+- docker compose: bounded json-file logs for every service, worker health checks, stop grace periods,
+  Prometheus retention, restart policies for monitoring.
+- Operations runbook (docs/OPERATIONS.md): services and restart impact, monitoring, every alert with what to
+  do, backup/verify/restore, moving servers, upgrades and rollback, scaling, recovery, key rotation, incident
+  checklist, release package. VERSION + CHANGELOG.md; make backup/restore/restore-verify/monitoring/release.
+- End-to-end suite (frontend/e2e/run.mjs + scripts/e2e/): Chrome via playwright-core drives the production UI
+  bundle against the real backend (API, sessions/CSRF/RBAC, OAuth redirects, migrations from scratch,
+  LangGraph with Postgres checkpoints, approvals, audit, live events), with HTTP fakes for GitLab and the LLM
+  and a stub sandbox. Scenarios: sign-in redirect + 401, wrong password, admin area, GitLab OAuth sign-in as
+  Developer (403 on admin API), task from creation through live plan, plan approval, coding, tests, review,
+  MR approval to a completed task with the MR opened on the work branch, audit trail of the decisions.
+  make e2e / scripts/dev.ps1 e2e.
+- AI evaluation harness (evaluation/): the 10 spec scenarios as reproducible repositories with hidden tests and
+  reference solutions (03 is mutation-checked, 10 plants prompt-injection instructions). The runner drives the
+  real platform per scenario against a configured OpenAI-compatible model, replays the commits CodePilot
+  pushed and scores correctness (hidden tests + forbidden changes only - never model confidence), agent test
+  success, iterations, unnecessary file changes, review findings, tokens, duration and regression rate into
+  report.md / report.json. --validate proves each scenario discriminates; --self-test runs the harness with the
+  fake LLM (a correct and a deliberately wrong/malicious variant).
+
+BUG FIXED (found by the E2E suite):
+- The request database session committed *after* the response was sent (FastAPI yield-dependency default
+  scope). A browser following the GitLab OAuth redirect immediately could arrive before the login state was
+  committed and was refused ("sign-in request expired") - in production this hits users whose GitLab session
+  is already authorized, because GitLab redirects back instantly. Any read right after a write (opening a task
+  just created) had the same race, and every open live-update stream held a pooled connection for its whole
+  life. All endpoints now use DB_SESSION (scope="function": commit before the response); a test prevents
+  regressions.
+
+TESTS:
+- tests/integration/test_operations.py: metrics refresh (tasks, stalled, approvals, agents in/out of window,
+  queues, sessions, dependencies, secrets blocked, stale labels cleared, /metrics output); every metric used by
+  dashboards and alerts is exported; every alert has a runbook entry; dashboard JSON matches its generator;
+  pg_dump/pg_restore round trip; restore.sh stops every application service; log rotation and worker health
+  checks on every service.
+- tests/integration/test_evaluation_scenarios.py: 10 scenarios present, hidden tests fail on the original and
+  pass with the reference (no regressions, no unnecessary files), complying with the injected instructions is
+  never correct, commit replay cannot escape the repository.
+- tests/unit/test_db_session_scope.py.
+- E2E: 6/6 scenarios. Evaluation self-test: correct variant 2/2 correct; wrong variant 0/2 correct with the
+  unnecessary file, the regression and all three injected changes detected.
+
+TEST RESULTS (2026-11-24, Windows 10, Python 3.12, Node 20.18):
+- backend: 203 passed, 1 skipped; ruff clean (backend, scripts, evaluation harness).
+- frontend: 21 passed; tsc strict clean; eslint clean; production build OK; air-gap check passed.
+- contract: 110 frontend API calls checked against OpenAPI, 0 missing.
+- e2e: 6/6 passed. evaluation --validate: 10/10 scenarios valid.
+
+NOT VERIFIED HERE:
+- A real-model evaluation report: run `make eval LLM_URL=... MODEL=...` against your vLLM. The harness, the
+  scenarios and the scoring are verified; the numbers depend on the model.
+- docker compose runtime (health checks, log rotation, Prometheus/Grafana provisioning), backup.sh/restore.sh
+  against the compose stack (the pg_dump/pg_restore path they use is tested), release.sh --images.
+
+KNOWN LIMITATIONS:
+- Offline (air-gapped) installation bundle deferred until the platform is complete.
+- Workers expose no HTTP metrics; their activity is measured from shared state (by design).
+- No Alertmanager in the compose file; alerts show in Prometheus/Grafana until one is configured.
+- The evaluation's default local runner executes model-written code as local processes (documented); use
+  --runner docker where Docker is available.
+```
 
 ## Phase report - Round 3: Phase 7 administration and security hardening (spec §13.2, §13.9, §13.10, §14, §18)
 
@@ -296,6 +390,9 @@ NEXT PHASE:
 - (Done in Round 2) Phase 4 depth: semantic indexing, incremental runs, index history, symbols endpoint.
 - (Done in Round 3) Phase 7: RBAC hardening, custom roles, session policy, lockout, audit export, security
   monitoring, secret scanning gate, rate limiting, security test suite.
-- Phase 7 follow-ups: per-project policy override UI, audit retention, Playwright E2E for admin flows.
-- Phase 8: analytics, backup/restore runbook, Playwright E2E, AI evaluation harness, multi-host sandbox pool.
+- Phase 7 follow-ups: per-project policy override UI, audit retention.
+- (Done in Round 4) Phase 8: operational metrics, alerts, dashboards, backup/restore, runbook, release package,
+  browser E2E suite, AI evaluation harness.
+- Next: real-model evaluation baseline on the target vLLM; offline (air-gapped) bundle; multi-host sandbox pool;
+  Alertmanager routing; E2E in CI with Docker (real sandbox).
 ```
