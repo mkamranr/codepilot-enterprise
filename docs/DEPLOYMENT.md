@@ -1,12 +1,8 @@
 # Deploying CodePilot Enterprise to a server
 
-This guide takes the source from this repository to a running instance on one Linux server. It then shows how to watch tasks run.
+This guide builds and runs CodePilot Enterprise on one Linux server with internet access. All images are built on the server from this repository. It then shows how to run a task and watch its progress.
 
-The guide has two paths:
-- **Path A (connected server):** the server can reach Docker Hub, PyPI and npm while you build.
-- **Path B (air-gapped server):** you build the images on a connected machine and carry them in.
-
-Both paths end at section 4.
+> Air-gapped installation (building images elsewhere and loading them offline) will be documented separately once the platform is fully implemented.
 
 ---
 
@@ -16,63 +12,51 @@ Both paths end at section 4.
 |---|---|---|
 | OS | Linux x86_64 (Ubuntu 22.04/24.04, RHEL 9) | same |
 | CPU / RAM | 4 vCPU / 8 GB | 8 vCPU / 16 GB+ (sandboxes run tests in parallel) |
-| Disk | 40 GB | 100 GB+ (repository clones, sandbox workspaces, Postgres) |
+| Disk | 40 GB | 100 GB+ (images, repository clones, sandbox workspaces, Postgres) |
 | Software | Docker Engine 24+ with the Compose v2 plugin, git, make | same |
 
-Network reachability from the server:
-- **GitLab** (HTTPS). The workflow worker clones and pushes with the signed-in user's OAuth token.
-- **The vLLM / OpenAI-compatible endpoint.**
-- **Browsers → server** on `HTTP_PORT` (default 80), or through your TLS reverse proxy.
+The server must be able to reach:
+- **the internet** while building: Docker Hub, ghcr.io, PyPI, npm, and the Debian/Alpine package mirrors.
+- **your GitLab** over HTTPS. The worker clones and pushes with each signed-in user's own OAuth token.
+- **your LLM endpoint** (vLLM or any other OpenAI-compatible server).
 
-Install Docker on Ubuntu if it is missing (connected server):
+Users' browsers must be able to reach the server on `HTTP_PORT` (default 80), or reach your HTTPS reverse proxy in front of it.
+
+### Install Docker, git and make (Ubuntu)
 ```bash
+sudo apt-get update && sudo apt-get install -y git make curl
 curl -fsSL https://get.docker.com | sudo sh
-sudo usermod -aG docker $USER   # log out and back in
-docker compose version          # must print v2.x
+sudo usermod -aG docker $USER        # then log out and back in
+docker compose version               # must print v2.x
 ```
+On RHEL, install Docker from the official Docker repository (`dnf config-manager --add-repo https://download.docker.com/linux/rhel/docker-ce.repo`). Then run `sudo dnf install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin git make` and `sudo systemctl enable --now docker`.
 
 ---
 
-## 2A. Get the source and build on the server (connected)
+## 2. Get the source
+
+The repository is private, so the server needs credentials:
+- **Personal access token:** create a fine-grained GitHub token with read access to `codepilot-enterprise`. Use it as the password when git asks.
+- **Deploy key:** run `ssh-keygen -t ed25519`, add the public key under the repo's *Settings → Deploy keys*, then clone with `git@github.com:mkamranr/codepilot-enterprise.git`.
 
 ```bash
 sudo mkdir -p /opt/codepilot && sudo chown $USER /opt/codepilot
 git clone https://github.com/mkamranr/codepilot-enterprise.git /opt/codepilot
 cd /opt/codepilot
-
-docker compose build      # backend + web images (pulls python/node/nginx base images)
-make sandbox-images       # codepilot/sandbox-{python,node,dotnet,java}:1.0
-docker compose pull --ignore-buildable postgres redis qdrant docker-proxy
 ```
-
-`git clone` of a private repository needs credentials: a GitHub personal access token or a deploy key. If you'd rather not use either, use the copy method from 2B: `git archive` or `scp`.
-
-## 2B. Build elsewhere, carry into an air-gapped server
-
-On a **connected** Linux machine with Docker:
-```bash
-git clone https://github.com/mkamranr/codepilot-enterprise.git && cd codepilot-enterprise
-make images save-images                         # writes codepilot-images-0.1.0.tar
-git archive --format=tar.gz -o codepilot-src.tar.gz HEAD
-```
-Copy `codepilot-images-0.1.0.tar` and `codepilot-src.tar.gz` to the server (scp, USB, file transfer appliance). Then:
-```bash
-sudo mkdir -p /opt/codepilot && sudo chown $USER /opt/codepilot
-tar -xzf codepilot-src.tar.gz -C /opt/codepilot
-cd /opt/codepilot
-docker load -i /path/to/codepilot-images-0.1.0.tar
-docker images | grep -E "codepilot|postgres|redis|qdrant|socket-proxy"   # all present
-```
-The stack never pulls at runtime, and sandbox images use `pull_policy: never`. Every image must already be loaded on the server.
 
 ---
 
-## 3. (Optional) Monitoring images
+## 3. Build the images
 
-Prometheus and Grafana only run with `--profile monitoring`. For Path B, add their images to the tar:
 ```bash
-docker pull prom/prometheus:v2.55.1 grafana/grafana:11.3.1
-docker save -o monitoring.tar prom/prometheus:v2.55.1 grafana/grafana:11.3.1
+docker compose build        # codepilot/backend and codepilot/web (Python deps via uv, frontend via npm)
+make sandbox-images         # codepilot/sandbox-{python,node,dotnet,java}:1.0 - containers that run repo tests
+docker compose pull postgres redis qdrant docker-proxy
+```
+The first build takes a few minutes. Sandbox images are never pulled automatically; they must exist locally, which `make sandbox-images` takes care of. If you only work with some languages, you can build just those:
+```bash
+docker build -t codepilot/sandbox-python:1.0 infrastructure/docker/sandbox/python
 ```
 
 ---
@@ -80,19 +64,19 @@ docker save -o monitoring.tar prom/prometheus:v2.55.1 grafana/grafana:11.3.1
 ## 4. Configure
 
 ### 4.1 Sandbox workspace directory
-The sandbox worker copies each test run here and bind-mounts it into a locked-down container that runs as UID 1000:
+The sandbox worker copies each test run here. It then bind-mounts the copy into a locked-down container: no network, read-only root filesystem, running as UID 1000.
 ```bash
 sudo mkdir -p /srv/codepilot/execution
 sudo chown 1000:1000 /srv/codepilot/execution
 ```
 
 ### 4.2 GitLab OAuth application
-In GitLab, open **Admin Area → Applications → New application**. A group-level application also works.
-- **Redirect URI:** `<APP_URL>/api/v1/auth/gitlab/callback`, for example `https://codepilot.corp.example/api/v1/auth/gitlab/callback`
+In GitLab, open **Admin Area → Applications → New application**. A group or user application also works.
+- **Redirect URI:** `<APP_URL>/api/v1/auth/gitlab/callback`, for example `https://codepilot.example.com/api/v1/auth/gitlab/callback`
 - **Confidential:** yes
 - **Scopes:** `api`, `read_user`
 
-Copy the Application ID and Secret.
+Copy the **Application ID** and **Secret**.
 
 ### 4.3 `.env`
 ```bash
@@ -103,33 +87,61 @@ Paste the three generated values into `.env`, then set:
 
 | Variable | Value |
 |---|---|
-| `APP_URL` | Exact URL users type in the browser, e.g. `https://codepilot.corp.example` (no trailing slash) |
-| `ENCRYPTION_KEY`, `SESSION_SECRET`, `POSTGRES_PASSWORD` | generated above. **Back up `ENCRYPTION_KEY`**: without it, stored GitLab tokens and provider keys cannot be decrypted |
-| `GITLAB_BOOTSTRAP_BASE_URL` | e.g. `https://gitlab.corp.example` |
+| `APP_URL` | The exact URL users open, e.g. `https://codepilot.example.com` (no trailing slash) |
+| `ENCRYPTION_KEY`, `SESSION_SECRET`, `POSTGRES_PASSWORD` | generated above. **Back up `ENCRYPTION_KEY`**: without it, stored GitLab tokens and provider keys can't be decrypted |
+| `GITLAB_BOOTSTRAP_BASE_URL` | your GitLab, e.g. `https://gitlab.example.com` |
 | `GITLAB_BOOTSTRAP_CLIENT_ID` / `_CLIENT_SECRET` | from 4.2 |
-| `GITLAB_BOOTSTRAP_VERIFY_SSL` | `true`. If GitLab uses an internal CA, keep `true` and paste the CA in Admin Settings → Integrations → GitLab after first login |
+| `GITLAB_BOOTSTRAP_VERIFY_SSL` | `true`. For a GitLab behind an internal CA, keep `true` and paste the CA in Admin Settings → Integrations → GitLab after first login |
 | `BOOTSTRAP_ADMIN_USERNAMES` | your GitLab username, e.g. `mkamranr`. Empty means the first person to log in becomes Super Admin |
 | `EXECUTION_DATA_HOST_DIR` | `/srv/codepilot/execution` (from 4.1) |
-| `HTTP_PORT` | port nginx publishes on the host (default 80) |
+| `HTTP_PORT` | host port nginx listens on (default `80`) |
 
-### 4.4 HTTPS
-With `APP_ENV=production`, the app **refuses to start** unless `COOKIE_SECURE=true`, so sessions only work over HTTPS. Choose one:
+### 4.4 HTTPS or a quick HTTP trial
+With `APP_ENV=production`, the app **refuses to start** unless `COOKIE_SECURE=true`, so sessions only work over HTTPS. Pick one of the options below.
 
-- **Recommended:** put the server behind your existing TLS load balancer or reverse proxy. Forward to `http://<server>:HTTP_PORT` and pass `X-Forwarded-Proto`/`Host` headers. SSE endpoints (`/api/v1/.../stream`) must not be buffered; for nginx use `proxy_buffering off; proxy_read_timeout 1h;`.
-- **Quick trial over plain HTTP only** (internal test box, never for real users): set `APP_ENV=staging` and `COOKIE_SECURE=false`, and use an `http://` `APP_URL` and GitLab redirect URI.
+**Option 1: HTTP trial (fastest, for a test server only).** In `.env`:
+```
+APP_ENV=staging
+COOKIE_SECURE=false
+APP_URL=http://<server-ip-or-name>
+```
+Use the matching `http://.../api/v1/auth/gitlab/callback` as the GitLab redirect URI.
+
+**Option 2: HTTPS with Caddy (automatic Let's Encrypt certificate).** You need a DNS name pointing to the server and ports 80 and 443 open.
+1. In `.env`, set `HTTP_PORT=8080` and `APP_URL=https://codepilot.example.com`.
+2. Install Caddy by following https://caddyserver.com/docs/install (on Ubuntu, use the official apt repository).
+3. Put this in `/etc/caddy/Caddyfile`:
+   ```
+   codepilot.example.com {
+       reverse_proxy 127.0.0.1:8080 {
+           flush_interval -1      # stream live task events (SSE) without buffering
+       }
+   }
+   ```
+4. Run `sudo systemctl reload caddy`.
+
+**Option 3: an existing load balancer or nginx.** Forward to `http://<server>:HTTP_PORT` and pass the `Host` and `X-Forwarded-Proto` headers. For the `/api/v1/.../stream` paths, disable buffering: in nginx, `proxy_buffering off; proxy_read_timeout 1h;`.
 
 ---
 
 ## 5. Start
 
 ```bash
-docker compose up -d                     # migrate runs first, then backend/worker/scheduler/sandbox-worker/nginx
-# with monitoring:  docker compose --profile monitoring up -d   (Grafana on :3000)
-docker compose ps                        # every service "running"; "migrate" exited 0
-curl -s http://localhost:${HTTP_PORT:-80}/health        # {"status":"ok",...}
+docker compose up -d
+```
+Startup order:
+1. `migrate` applies the database schema and exits.
+2. `backend` (API), `worker` (LangGraph workflows), `scheduler` (recovery and maintenance), `sandbox-worker` (test runs) and `nginx` start.
+
+Check it:
+```bash
+docker compose ps                                       # all running; "migrate" exited (0)
+curl -s http://localhost:${HTTP_PORT:-80}/health
 curl -s http://localhost:${HTTP_PORT:-80}/api/v1/health/ready
 ```
-If a service keeps restarting, run `docker compose logs <service>`. The most common cause is a startup refusal listing the missing secret.
+If a service keeps restarting, run `docker compose logs <service>`. The usual cause is a startup refusal that names the missing or weak setting.
+
+To start the optional monitoring stack, run `docker compose --profile monitoring up -d`. Grafana runs on port 3000 and uses `GRAFANA_ADMIN_PASSWORD`.
 
 ---
 
@@ -138,70 +150,76 @@ If a service keeps restarting, run `docker compose logs <service>`. The most com
 1. Open `APP_URL` and click **Sign in with GitLab**. You land on the Dashboard as Super Admin.
 2. **Admin Settings → Integrations → AI Providers → Add provider:**
    - Type: OpenAI-compatible.
-   - Base URL: `http://<vllm-host>:8000/v1`.
-   - API key: only if your vLLM requires one.
-   - Paste a CA certificate if the endpoint uses an internal CA.
+   - Base URL: e.g. `http://<vllm-host>:8000/v1`.
+   - API key, if your endpoint needs one.
 
    Click **Test connection**.
-3. **Model Profiles:** create one per served model. Set the model id exactly as vLLM serves it, plus the context window and whether it supports structured output.
-4. **Admin Settings → Configuration → Agent Settings:** assign the model profile to each agent. Prompts, limits and allowed tools are edited here too; changes apply on the next agent step without a restart.
-5. Optional check from the server:
+3. **Model Profiles:** add one per model. Use the model id exactly as the server serves it. Set the context window and whether the model supports structured output.
+4. **Admin Settings → Configuration → Agent Settings:** assign a model profile to each agent. Prompts, limits and tools are also edited here; changes apply at the next agent step with no restart.
+5. Optional: check the model from the server:
    ```bash
    docker compose run --rm --no-deps -v "$PWD/scripts:/scripts:ro" backend \
      python /scripts/development/llm_smoke.py --base-url http://<vllm-host>:8000/v1
    ```
    It reports whether the model returns valid structured output.
-6. **Execution profiles** (Configuration → Execution) point at the sandbox images. Check that the image of each language you use is loaded (`docker images | grep sandbox`). If your tests need dependencies, build a derived image from `infrastructure/docker/sandbox/<lang>/Dockerfile`, because sandboxes have no network.
+6. **Configuration → Execution:** the execution profiles point at the sandbox images built in step 3. Sandboxes have no network, so if a project's tests need extra packages, build a derived image with them installed. Base it on `infrastructure/docker/sandbox/<lang>/Dockerfile` and point the profile at the new image.
 
 ---
 
 ## 7. Run a task and watch the progress
 
-1. **Projects → New Project:** pick a GitLab repository you have Developer+ access to. It appears in your workspace.
+1. **Projects → New Project:** pick a GitLab repository where you have Developer access or higher.
 2. Open the project, then either:
    - go to the **Issues** tab and click **Start AI task** on an issue, or
-   - use **New task** and follow the wizard (Project → Task details → Branch → Governance → Review & Start).
-3. You are taken to **Task Details**, the main screen for watching a task:
-   - **Workflow timeline** (left) updates live over SSE. It runs Analysis → Investigation → Architecture → Plan → *Approval* → Coding → Testing → Review → *MR approval* → Merge request, and shows the iteration count for fix loops.
-   - **Execution panel:** current agent, model, elapsed time, tokens used against the budget.
+   - click **New task** and follow the wizard (Project → Task details → Branch → Governance → Review & Start).
+3. **Task Details** opens. It updates live:
+   - **Workflow timeline:** Analysis → Investigation → Architecture → Plan → *Plan approval* → Coding → Testing → Review → *MR approval* → Merge request. Each stage shows its state and duration, and fix loops show an iteration count.
+   - **Execution panel:** current agent, model, elapsed time, and tokens used against the budget.
    - **Tabs:**
      - **Plan:** approve, edit or request changes when the approval banner appears.
-     - **Changes:** Monaco diff per file.
+     - **Changes:** a diff of each changed file.
      - **Tests:** sandbox runs and failures.
      - **Review:** findings.
-     - **Agents:** per-agent executions.
-     - **Logs:** live, filterable, secrets redacted.
-4. **Approvals** (sidebar badge) lists everything waiting for you. **Dashboard**, **Agents** (who is busy now) and **Activity** give the cross-task view. **Reports** shows the trends.
-5. Once the MR approval is given, the merge request is created in GitLab with the user's own identity. The MR link appears in the Task Details header.
+     - **Agents:** per-agent runs.
+     - **Logs:** live and filterable, with secrets redacted.
+4. Other views:
+   - **Approvals** (sidebar badge) lists everything waiting for you.
+   - **Dashboard** and **Agents** show what's running now.
+   - **Activity** is the event feed; **Reports** shows trends.
+5. After the MR approval, the merge request is created in GitLab under your own identity, and its link appears in the Task Details header.
 
-Server-side view of the same progress:
+Follow the same progress from the server:
 ```bash
-docker compose logs -f backend worker sandbox-worker      # or: make logs
+make logs                                            # = docker compose logs -f backend worker sandbox-worker
 docker compose logs -f worker | grep <task-id>
-docker ps --filter "label=codepilot.sandbox"              # sandbox containers while tests run (short-lived)
+docker ps --filter "label=codepilot.sandbox"         # sandbox containers while tests run
 ```
 
 ---
 
 ## 8. Operations
 
-**Update to a new version**
+**Update to the latest code**
 ```bash
-cd /opt/codepilot && git pull               # Path B: extract the new source tar and docker load the new images
-docker compose build && make sandbox-images # Path A only
-docker compose up -d                        # migrations run automatically via the migrate service
+cd /opt/codepilot
+git pull
+docker compose build && make sandbox-images
+docker compose up -d          # migrations run automatically
 ```
-Running tasks resume from their last LangGraph checkpoint after a restart. The scheduler re-enqueues stalled ones. You can also trigger recovery from Admin Settings → Configuration → General.
+Running tasks resume from their last LangGraph checkpoint after a restart. The scheduler re-queues stalled tasks. You can also trigger recovery from Admin Settings → Configuration → General.
 
 **Backup**
 ```bash
 docker compose exec -T postgres pg_dump -U codepilot codepilot | gzip > codepilot-$(date +%F).sql.gz
 ```
-Keep `.env` (especially `ENCRYPTION_KEY`) with the backup. Repository clones and sandbox workspaces are disposable.
+Keep a copy of `.env`, especially `ENCRYPTION_KEY`, with the backup. Repository clones and sandbox workspaces are disposable.
 
-**Restore:** `gunzip -c backup.sql.gz | docker compose exec -T postgres psql -U codepilot codepilot`
+**Restore**
+```bash
+gunzip -c codepilot-YYYY-MM-DD.sql.gz | docker compose exec -T postgres psql -U codepilot codepilot
+```
 
-**Stop:** `docker compose down`. Data volumes are kept; `down -v` deletes them.
+**Stop:** `docker compose down`. Data volumes are kept; `docker compose down -v` deletes them.
 
 ---
 
@@ -209,13 +227,14 @@ Keep `.env` (especially `ENCRYPTION_KEY`) with the backup. Repository clones and
 
 | Symptom | Cause / fix |
 |---|---|
-| backend exits with `Refusing to start in production: ...` | Missing/short `SESSION_SECRET`/`ENCRYPTION_KEY`, or `COOKIE_SECURE=false`. See 4.3 and 4.4 |
-| GitLab says *redirect URI invalid* | The GitLab app's redirect URI must equal `${APP_URL}/api/v1/auth/gitlab/callback` exactly (scheme, host, port) |
-| Login succeeds but you bounce back to the login page | Secure cookie over plain HTTP. Serve over HTTPS, or use the trial settings in 4.4 |
-| `SSL: CERTIFICATE_VERIFY_FAILED` to GitLab or vLLM | Paste the internal CA PEM in the GitLab instance or AI provider settings. Avoid disabling verification |
-| Live timeline doesn't update until refresh | Your front proxy buffers SSE. Add `proxy_buffering off` and a long read timeout |
-| Testing stage fails with *image not found* | Load or build the sandbox image named in the execution profile (`make sandbox-images`) |
-| Testing stage fails with *permission denied* in the workspace | `EXECUTION_DATA_HOST_DIR` is not owned by `1000:1000` (4.1) |
-| Tests fail because packages can't be downloaded | Sandboxes have no network by design. Bake dependencies into a derived sandbox image or use an internal mirror |
-| Agent step fails with `LLMProviderError` | Use Test connection under Integrations. Check that the model id matches what vLLM serves and that the context window is set correctly |
-| Push/MR rejected (403) | The signed-in user needs Developer+ on the project, and the target branch must not be protected against them |
+| backend exits with `Refusing to start in production: ...` | Missing or short `SESSION_SECRET`/`ENCRYPTION_KEY`, or `COOKIE_SECURE=false` while `APP_ENV=production` (see 4.4) |
+| `docker compose build` fails downloading packages | Check the server's outbound internet, proxy and DNS. Behind a corporate proxy, configure Docker's proxy (`~/.docker/config.json` `proxies`) |
+| GitLab says *The redirect URI included is not valid* | The redirect URI in GitLab must equal `${APP_URL}/api/v1/auth/gitlab/callback` exactly (scheme, host, port) |
+| Login succeeds but you return to the login page | Secure cookie over plain HTTP. Use HTTPS, or the HTTP trial settings in 4.4 |
+| `CERTIFICATE_VERIFY_FAILED` to GitLab or the LLM | Paste the CA certificate (PEM) in the GitLab instance or AI provider settings |
+| Timeline only updates after a page refresh | The front proxy is buffering SSE; see the options in 4.4 |
+| Testing stage fails: *image not found* | Run `make sandbox-images`, or build the image named in the execution profile |
+| Testing stage fails: *permission denied* in the workspace | `EXECUTION_DATA_HOST_DIR` isn't owned by `1000:1000` (4.1) |
+| Tests fail because packages can't be downloaded | Sandboxes have no network by design. Bake the dependencies into a derived sandbox image (6.6) |
+| Agent step fails with `LLMProviderError` | Run *Test connection* under Integrations. Check that the model id matches what the server serves and the context window is right |
+| Push or MR rejected (403) | The signed-in user needs Developer access or higher, and the target branch must not be protected against them |

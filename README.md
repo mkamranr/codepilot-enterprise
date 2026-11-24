@@ -69,34 +69,15 @@ The backend suite covers:
 
 ## Deployment (single host, Docker Compose)
 
-1. **On a connected build machine:**
-   ```
-   make images save-images
-   ```
-   This builds the backend, web and sandbox images, pulls the third-party images and writes one `.tar`. Carry the tar and the repository into the network.
-2. **On the target host:**
-   ```
-   docker load -i codepilot-images-<version>.tar
-   cp .env.example .env
-   ```
-   Fill in the secrets and `GITLAB_BOOTSTRAP_*`. Then create `EXECUTION_DATA_HOST_DIR` owned by UID 1000.
-3. **Start it:** `docker compose up -d`. Monitoring is optional: `docker compose --profile monitoring up -d`.
-4. **Create the GitLab OAuth application** with:
-   - redirect URI `${APP_URL}/api/v1/auth/gitlab/callback`
-   - type confidential
-   - scopes `api read_user`
-5. **Sign in.** The first user, or anyone in `BOOTSTRAP_ADMIN_USERNAMES`, becomes Super Admin.
-6. **Connect the model.** Open Administration → AI & Agents and add your vLLM endpoint. Use *Test connection*, then assign models to agents.
-7. **Check the model** from inside the network: `uv run python ../scripts/development/llm_smoke.py --base-url http://<vllm>/v1`. It reports whether the model supports structured output.
-
-Requirements and behaviour:
-- The production stack refuses to start without strong `SESSION_SECRET` and `ENCRYPTION_KEY` values and `COOKIE_SECURE=true`.
-- Serve it behind TLS by terminating at your load balancer or adding certificates to nginx.
-- Sandbox images are never pulled automatically. A missing image fails the test stage with a clear error.
-- Because sandboxes have no network, project dependencies must come from a derived image or an internal mirror. See the comments in `infrastructure/docker/sandbox/*/Dockerfile`.
+On an internet-connected Linux server with Docker:
+```
+git clone https://github.com/mkamranr/codepilot-enterprise.git && cd codepilot-enterprise
+docker compose build && make sandbox-images
+cp .env.example .env        # fill in secrets, APP_URL and GITLAB_BOOTSTRAP_*
+docker compose up -d
+```
+The full step-by-step guide is in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). It covers the GitLab OAuth app, HTTPS, AI provider setup, watching tasks, updates, backup and troubleshooting. Air-gapped installation will be documented once the platform is complete.
 
 ## Status
-
-Step-by-step server setup: [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
 See [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md) for what is implemented, what was verified where, and what comes next.

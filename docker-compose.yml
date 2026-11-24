@@ -102,6 +102,8 @@ services:
 
   migrate:
     image: ${CODEPILOT_IMAGE_PREFIX:-codepilot}/backend:${CODEPILOT_VERSION:-0.1.0}
+    # Same image as backend; declared buildable so `pull --ignore-buildable` skips it instead of hitting a registry.
+    build: { context: ./backend, dockerfile: ../infrastructure/docker/backend.Dockerfile }
     env_file: .env
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-codepilot}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-codepilot}
