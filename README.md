@@ -1,84 +1,295 @@
+<div align="center">
+
+<img src="docs/assets/logo.svg" alt="CodePilot Enterprise" width="96" height="96">
+
 # CodePilot Enterprise
 
-A self-hosted AI engineering platform for GitLab. Engineers pick an issue (or describe a task). CodePilot then analyses the repository, investigates the issue and proposes a plan. After a human approves the plan, it writes the code and runs the tests in an isolated sandbox. It also reviews its own changes and opens a merge request. Every step is visible live, and every decision is governed by approvals and audited.
+**Autonomous engineering, under human governance.**
 
-Built to run fully on-premises and **air-gapped**:
-- The LLM is your own OpenAI-compatible endpoint (vLLM).
-- GitLab is your self-managed instance.
-- The UI loads nothing from the internet.
+A self-hosted AI engineering platform for GitLab. It turns issues into reviewed, tested merge requests,<br>
+using your own LLM, your own GitLab and your own infrastructure.
 
-## Architecture in one paragraph
+<br>
 
-CodePilot is one **modular monolith** (`backend/app`, FastAPI) deployed as four processes from one image:
+![version](https://img.shields.io/badge/version-0.1.0-6d5dfc)
+![docker](https://img.shields.io/badge/docker-compose-2496ED?logo=docker&logoColor=white)
+![python](https://img.shields.io/badge/python-3.12-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-0.165-009688?logo=fastapi&logoColor=white)
+![LangGraph](https://img.shields.io/badge/LangGraph-Postgres%20checkpoints-1C3C3C?logo=langchain&logoColor=white)
+![React](https://img.shields.io/badge/React-18-20232A?logo=react&logoColor=61DAFB)
+![TypeScript](https://img.shields.io/badge/TypeScript-5.7-3178C6?logo=typescript&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)
+![GitLab](https://img.shields.io/badge/GitLab-OAuth-FC6D26?logo=gitlab&logoColor=white)
+![self-hosted](https://img.shields.io/badge/deployment-self--hosted-4f46e5)
 
-| Process | Role |
+[Features](#features) · [How it works](#how-it-works) · [Screenshots](#screenshots) · [Architecture](#architecture) · [Quick start](#quick-start) · [Documentation](#documentation)
+
+</div>
+
+---
+
+## Why CodePilot
+
+AI coding assistants are useful to individuals, but most organizations cannot let them loose on production repositories. The common obstacles:
+- Code and prompts must not leave the network.
+- Every change needs an accountable human.
+- Generated code must never run on shared infrastructure.
+- Access must follow the permissions people already have in GitLab.
+
+CodePilot is built around those constraints:
+
+- **Your model, your network.** Agents talk to your own OpenAI-compatible endpoint (for example vLLM). The UI loads nothing from the internet.
+- **Your GitLab permissions.** Each user signs in with GitLab OAuth, and every GitLab call uses that user's own token. There is no shared admin token, and nobody can do through CodePilot what they cannot do in GitLab.
+- **Humans decide.** Plans, high-risk changes, sensitive commands and merge requests wait for approval. Every decision is recorded in the audit log.
+- **Isolated execution.** Repository code and tests run only in throw-away sandbox containers: no network, read-only root, non-root user, no capabilities, and resource limits.
+- **Measurable quality.** A built-in evaluation suite scores your model on reproducible engineering tasks. It uses hidden tests, not the model's own confidence.
+
+## Features
+
+<table>
+<tr>
+<td width="50%" valign="top">
+
+### 🤖 Multi-agent engineering workflow
+Specialized agents carry a task from issue to merge request:
+- repository analysis
+- issue investigation
+- architecture
+- planning
+- coding
+- testing
+- review
+- GitLab delivery
+
+Each runs as a step in a **LangGraph** workflow.
+
+</td>
+<td width="50%" valign="top">
+
+### 🛡️ Approval gates & policies
+- Supervised, assisted or autonomous execution modes.
+- Mandatory approvals enforced by policy.
+- Plans can be edited before you approve them.
+- High-risk changes (dependencies, migrations, security code) are flagged for review.
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+### 📡 Live task details
+- Step-by-step timeline, streamed live.
+- Agent reasoning summaries.
+- Diffs with a Monaco viewer.
+- Sandbox test results.
+- Review findings.
+- Token and duration accounting for every agent.
+
+</td>
+<td valign="top">
+
+### 🔁 Durable by design
+- Workflow state is checkpointed in PostgreSQL after every step.
+- A task can wait days for an approval.
+- Tasks survive worker restarts.
+- Retry and cancel resume from the last checkpoint.
+- Stalled tasks are recovered automatically.
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+### 🧠 Code intelligence
+- Incremental repository indexing with Tree-sitter symbols.
+- Dependency graphs.
+- Hybrid keyword and semantic search (Qdrant).
+
+The agents work from real code context instead of guessing.
+
+</td>
+<td valign="top">
+
+### ⚙️ Configuration-driven AI
+These all live in the database and are edited in the admin UI:
+- providers and models
+- versioned prompts
+- per-agent settings
+- execution profiles
+- workflow policies
+
+Changes apply on the next agent step, with no rebuild or restart.
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+### 🔐 Enterprise security
+- RBAC with custom roles and no privilege escalation.
+- Session policies and sign-in lockout.
+- Rate limiting and CSRF protection.
+- Encrypted secrets with key rotation.
+- Secret scanning before every commit.
+- Searchable, exportable audit log.
+
+</td>
+<td valign="top">
+
+### 📊 Operations ready
+- Prometheus metrics and 13 alert rules.
+- Provisioned Grafana dashboards: overview, agents & LLM, security.
+- Backup / verify / restore scripts.
+- Health checks and log rotation.
+- An operations runbook.
+
+</td>
+</tr>
+</table>
+
+## How it works
+
+```mermaid
+flowchart LR
+    A[GitLab issue<br/>or task description] --> B[Repository<br/>analysis]
+    B --> C[Issue<br/>investigation]
+    C --> D[Architecture &<br/>planning]
+    D --> E{{Plan approval}}
+    E -->|approved| F[Coding]
+    E -->|changes requested| D
+    F --> G[Tests in<br/>sandbox]
+    G -->|failing| F
+    G --> H[AI code<br/>review]
+    H -->|changes required| F
+    H --> I{{MR approval}}
+    I --> J[Merge request<br/>in GitLab]
+```
+
+1. **Start a task:** from a GitLab issue or a free-form description. Pick the base branch and execution mode.
+2. **Agents analyse:** they read the repository and the issue thread, then propose an implementation plan with risks and acceptance criteria.
+3. **You approve the plan,** edit it, or request changes.
+4. **Agents implement** on a new branch. Tests run in an isolated sandbox. Failing tests and review findings feed bounded fix loops.
+5. **You approve the merge request,** and CodePilot opens it in GitLab with your identity and a full summary.
+
+## Screenshots
+
+<table>
+<tr>
+<td width="50%"><img src="docs/assets/screenshots/dashboard.png" alt="Dashboard"><p align="center"><b>Dashboard</b>: activity, agents and pending approvals</p></td>
+<td width="50%"><img src="docs/assets/screenshots/task-details.png" alt="Task details"><p align="center"><b>Task details</b>: live workflow timeline</p></td>
+</tr>
+<tr>
+<td><img src="docs/assets/screenshots/code-intelligence.png" alt="Code intelligence"><p align="center"><b>Code intelligence</b>: search, symbols and dependencies</p></td>
+<td><img src="docs/assets/screenshots/admin-security-monitoring.png" alt="Security monitoring"><p align="center"><b>Security monitoring</b>: sign-ins, denials and key status</p></td>
+</tr>
+</table>
+
+## Architecture
+
+CodePilot is a **modular monolith**: one FastAPI codebase deployed as four processes from a single image.
+
+```mermaid
+flowchart TB
+    U([Browser]) --> N[nginx<br/>UI + reverse proxy]
+    N --> API[API<br/>FastAPI · SSE]
+    API --> PG[(PostgreSQL<br/>state · checkpoints · audit)]
+    API --> R[(Redis<br/>queues · events)]
+    R --> W[Workflow worker<br/>LangGraph agents]
+    R --> S[Sandbox worker]
+    W --> PG
+    W --> Q[(Qdrant<br/>code search)]
+    W --> LLM[[Your LLM<br/>OpenAI-compatible]]
+    W --> GL[[Your GitLab<br/>per-user OAuth]]
+    S --> DP[Docker socket proxy] --> SB[Sandbox containers<br/>no network · read-only · non-root]
+    B[Scheduler] --> R
+```
+
+| Process | Responsibility |
 |---|---|
-| API | HTTP and live updates |
-| `worker` | Runs LangGraph workflows |
-| `scheduler` | Celery beat; recovers stalled tasks |
-| `sandbox-worker` | The only process with Docker access, via a restricted socket proxy |
+| `backend` | REST API, sessions, RBAC, live task events (SSE), Prometheus metrics |
+| `worker` | LangGraph workflows, repository indexing, maintenance |
+| `sandbox-worker` | The **only** process with Docker access, through a socket proxy limited to container endpoints |
+| `scheduler` | Re-queues stalled tasks and refreshes repository indexes |
 
-How the main pieces work:
-- **Identity.** Each user signs in with **GitLab OAuth**. All GitLab calls use that user's own token, so GitLab permissions are always respected and there is no shared admin token. Tokens are encrypted at rest and never reach the browser or the workflow state.
-- **Workflows.** These are **LangGraph graphs with Postgres checkpoints**. A task can wait days for an approval, and it survives worker restarts. Cancel and retry resume from the last checkpoint.
-- **Sandboxes.** Generated code and repository tests run only in **sandbox containers**: network `none`, read-only root, non-root user, all capabilities dropped, with CPU, memory, PID and time limits.
-- **Runtime configuration.** The vLLM endpoint, models, prompts (versioned), agent settings, execution profiles and policies all live in the database. They are edited in **Administration** and take effect on the next agent step, with no rebuild or restart.
+**Tech stack**
 
-## Repository layout
+| Part | Technologies |
+|---|---|
+| Backend | Python 3.12, FastAPI, SQLAlchemy (async), Alembic, Celery, LangGraph, Tree-sitter |
+| Data | PostgreSQL 16, Redis 7, Qdrant |
+| Frontend | React 18, TypeScript, Vite, Tailwind, Radix UI, TanStack Query, Monaco. All bundled locally, no CDN. |
+| Operations | Docker Compose, nginx, Prometheus, Grafana |
+
+## Quick start
+
+**Run on a server.** You need an internet-connected Linux host with Docker.
+
+```bash
+git clone https://github.com/mkamranr/codepilot-enterprise.git && cd codepilot-enterprise
+cp .env.example .env              # set secrets, APP_URL and ADMIN_PASSWORD
+docker compose build && make sandbox-images
+docker compose up -d              # migrations run automatically
+```
+
+Next:
+1. Open `APP_URL` and sign in as the administrator.
+2. Connect GitLab (Admin Settings → Integrations).
+3. Point the AI provider at your model.
+
+The full walkthrough, including the GitLab OAuth app, HTTPS and AI setup, is in **[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)**.
+
+**Develop locally.** No Docker is needed. You need Python 3.12 with [uv](https://docs.astral.sh/uv/), and Node 20 or newer.
+
+```powershell
+.\scripts\dev.ps1 init     # dependencies + backend/.env with generated dev secrets
+.\scripts\dev.ps1 up       # embedded Postgres, in-memory Redis, API :8000, worker, web :5173
+.\scripts\dev.ps1 check    # lint, type checks, tests, API contract and air-gap checks
+```
+
+On Linux or macOS, use `make init` and `make check`.
+
+## Quality
+
+| Suite | What it covers | Run |
+|---|---|---|
+| Backend | OAuth/PKCE, RBAC and tenant isolation, the full issue → MR workflow with simulated worker restarts, sandbox hardening, security gates, metrics, backup round-trip | `cd backend && uv run pytest` |
+| Frontend | Components, live event handling, admin flows | `cd frontend && npm test` |
+| End-to-end | Real backend and production UI in Chrome: sign-in, GitLab OAuth, a task from creation through plan and MR approval, audit trail | `make e2e` |
+| AI evaluation | 10 reproducible scenarios scored with hidden tests (bug fix, REST endpoint, test generation, refactoring, SQL, React, auth vulnerability, failing test, multi-module feature, prompt-injection resistance) | `make eval LLM_URL=… MODEL=…` |
+
+## Documentation
+
+| Document | Contents |
+|---|---|
+| [Deployment guide](docs/DEPLOYMENT.md) | Server requirements, configuration, HTTPS, GitLab and AI setup, first task, troubleshooting |
+| [Operations runbook](docs/OPERATIONS.md) | Monitoring and alerts, backups and restores, upgrades, scaling, recovery, key rotation, incidents |
+| [AI evaluation](evaluation/README.md) | Scenarios, metrics and how to evaluate your model |
+| [Implementation status](docs/IMPLEMENTATION_STATUS.md) | What is implemented and verified, and what comes next |
+| [Changelog](CHANGELOG.md) | Release history |
+
+## Project layout
 
 ```
 backend/          FastAPI app, agents, LangGraph workflows, Celery workers, Alembic migrations, tests
-frontend/         React + TypeScript (Vite, Tailwind, Radix, TanStack Query, Monaco - all bundled locally)
-infrastructure/   Dockerfiles (backend, web, sandbox images), nginx, Prometheus/Grafana
-scripts/          dev.ps1 (Windows dev), development/ (GitLab fixture recorder, LLM smoke test, contract check),
-                  ops/ (backup, restore, release, dashboard generator)
-docs/             DEPLOYMENT.md, OPERATIONS.md, IMPLEMENTATION_STATUS.md
+frontend/         React + TypeScript UI, browser E2E suite (frontend/e2e)
+infrastructure/   Dockerfiles (backend, web, sandbox images), nginx, Prometheus, Grafana
+evaluation/       AI evaluation harness and scenarios
+scripts/          Development tools, operations scripts (backup, restore, release), E2E stack
+docs/             Deployment, operations and status documentation
 ```
 
-## Local development (no Docker needed)
+## Roadmap
 
-Requirements: Python 3.12 via [uv](https://docs.astral.sh/uv/), and Node 20 or newer.
+- [x] Agents, workflow, approvals, sandbox execution and GitLab delivery
+- [x] Repository intelligence (indexing, symbols, hybrid search)
+- [x] Administration and security hardening
+- [x] Production readiness: monitoring, backups, E2E and AI evaluation
+- [ ] Project dependencies inside sandboxes (derived images or internal package mirror)
+- [ ] Offline installation bundle for air-gapped networks
+- [ ] Multi-host sandbox pool
 
-```powershell
-.\scripts\dev.ps1 init     # uv sync, npm install, backend/.env with generated dev secrets
-.\scripts\dev.ps1 up       # embedded Postgres + in-memory Redis, migrations, API :8000, worker, web :5173
-.\scripts\dev.ps1 check    # everything CI should run
-```
-
-Linux/macOS: `make init`, `make check`. Run the individual commands as listed in `scripts/dev.ps1`.
-
-Notes:
-- `dev_services.py` gives you real PostgreSQL (via `pgserver`) and an in-memory Redis (`fakeredis`). It is for development only.
-- Set `ADMIN_PASSWORD` in `backend/.env` to sign in as the local administrator; GitLab sign-in (configured in Admin Settings → Integrations → GitLab) needs a reachable GitLab.
-- Tests never need GitLab or an LLM. They replay recorded HTTP fixtures (see `backend/tests/fixtures/gitlab/README.md`).
-- Sandbox execution needs Docker. Without it, a task fails at the testing stage with a clear error.
-
-## Tests
-
-```
-cd backend  && uv run pytest -q        # real Postgres (embedded), fakeredis, respx fixtures for GitLab + vLLM
-cd frontend && npm test                # Vitest + Testing Library
-```
-
-The backend suite covers:
-- OAuth with PKCE and state, and token refresh under a row lock.
-- Per-user authorization.
-- The full issue → MR workflow, including simulated worker restarts mid-approval.
-- Live config changes mid-task.
-- Bounded fix loops, cancellation and stalled-task recovery.
-- Sandbox container hardening, path confinement and secret redaction.
-
-## Deployment (single host, Docker Compose)
-
-On an internet-connected Linux server with Docker:
-```
-git clone https://github.com/mkamranr/codepilot-enterprise.git && cd codepilot-enterprise
-docker compose build && make sandbox-images
-cp .env.example .env        # fill in secrets, APP_URL and ADMIN_PASSWORD
-docker compose up -d
-```
-The full step-by-step guide is in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). It covers the GitLab OAuth app, HTTPS, AI provider setup, watching tasks and troubleshooting. Day-2 operations (monitoring and alerts, backups and restores, upgrades, recovery, incident checklist) are in [docs/OPERATIONS.md](docs/OPERATIONS.md). Air-gapped installation will be documented once the platform is complete.
-
-## Status
-
-See [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md) for what is implemented, what was verified where, and what comes next.
+<div align="center">
+<br>
+<img src="docs/assets/logo.svg" alt="" width="28" height="28"><br>
+<sub>CodePilot Enterprise · self-hosted AI engineering for GitLab</sub>
+</div>
