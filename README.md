@@ -11,17 +11,19 @@ using your own LLM, your own GitLab and your own infrastructure.
 
 <br>
 
-![version](https://img.shields.io/badge/version-0.1.0-6d5dfc)
-![docker](https://img.shields.io/badge/docker-compose-2496ED?logo=docker&logoColor=white)
-![python](https://img.shields.io/badge/python-3.12-3776AB?logo=python&logoColor=white)
-![FastAPI](https://img.shields.io/badge/FastAPI-0.165-009688?logo=fastapi&logoColor=white)
-![LangGraph](https://img.shields.io/badge/LangGraph-Postgres%20checkpoints-1C3C3C?logo=langchain&logoColor=white)
-![React](https://img.shields.io/badge/React-18-20232A?logo=react&logoColor=61DAFB)
-![TypeScript](https://img.shields.io/badge/TypeScript-5.7-3178C6?logo=typescript&logoColor=white)
-![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)
-![GitLab](https://img.shields.io/badge/GitLab-OAuth-FC6D26?logo=gitlab&logoColor=white)
-![self-hosted](https://img.shields.io/badge/deployment-self--hosted-4f46e5)
-[![license](https://img.shields.io/badge/license-Apache%202.0-0A7BBB)](LICENSE)
+<!-- Badges are stored in docs/assets/badges (generated with shields.io) so they never depend on an external
+     service. Regenerate version.svg when VERSION changes. -->
+![version](docs/assets/badges/version.svg)
+![docker](docs/assets/badges/docker.svg)
+![python](docs/assets/badges/python.svg)
+![FastAPI](docs/assets/badges/fastapi.svg)
+![LangGraph](docs/assets/badges/langgraph.svg)
+![React](docs/assets/badges/react.svg)
+![TypeScript](docs/assets/badges/typescript.svg)
+![PostgreSQL](docs/assets/badges/postgresql.svg)
+![GitLab](docs/assets/badges/gitlab.svg)
+![self-hosted](docs/assets/badges/self-hosted.svg)
+[![license](docs/assets/badges/license.svg)](LICENSE)
 
 [Features](#features) · [How it works](#how-it-works) · [Screenshots](#screenshots) · [Architecture](#architecture) · [Quick start](#quick-start) · [Documentation](#documentation)
 
