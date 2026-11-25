@@ -78,6 +78,11 @@ class Settings(BaseSettings):
 
     celery_always_eager: bool = False
     sandbox_result_timeout_seconds: int = 3600
+    # Dependency step of sandbox runs (Admin Settings -> Execution -> Package sources). The dependency network is an
+    # internal Docker network whose only other member is the package proxy.
+    sandbox_dependency_network: str = "codepilot-sandbox-deps"
+    package_proxy_url: str = "http://package-proxy:3128"
+    sandbox_dependency_cache_max_mb: int = 20480
 
     @model_validator(mode="after")
     def _production_requires_real_secrets(self) -> "Settings":

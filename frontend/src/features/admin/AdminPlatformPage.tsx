@@ -10,11 +10,12 @@ import { Field, Input, Select, Switch, Textarea } from "@/components/ui/form";
 import { usePermissions } from "@/hooks/useAuth";
 import { get, post, put } from "@/lib/api";
 import { formatDateTime } from "@/lib/utils";
+import { PackageSourcesCard } from "./PackageSourcesCard";
 import { SecurityPolicyForm } from "./SecurityPolicyForm";
 import { ConnectionResult, JsonEditor, SecretState, Section, tryParse, useSave } from "./shared";
 
 interface GitLabConfig { id: string; name: string; base_url: string; api_url: string | null; oauth_client_id: string | null; oauth_client_secret_set: boolean; oauth_scopes: string[]; redirect_uri: string | null; effective_redirect_uri: string; api_timeout_seconds: number; connect_timeout_seconds: number; ssl_verify: boolean; ca_cert_configured: boolean; proxy_url: string | null; enabled: boolean; last_connection_check: Record<string, unknown> | null }
-interface ExecProfile { id: string; name: string; language: string; image: string; cpu_limit: number; memory_limit_mb: number; pids_limit: number; timeout_seconds: number; network_policy: string; allowed_commands: string[]; default_commands: { kind?: string; command: string; when_exists?: string[] }[]; detect_files: string[]; environment: Record<string, string>; package_install_policy: string; enabled: boolean }
+interface ExecProfile { id: string; name: string; language: string; image: string; cpu_limit: number; memory_limit_mb: number; pids_limit: number; timeout_seconds: number; network_policy: string; allowed_commands: string[]; default_commands: { kind?: string; command: string; when_exists?: string[] }[]; detect_files: string[]; environment: Record<string, string>; package_install_policy: string; dependency_commands: { command: string; when_exists?: string[]; unless_exists?: string[] }[]; dependency_paths: string[]; dependency_key_files: string[]; enabled: boolean }
 interface PolicyDoc { settings: Record<string, unknown>; effective: Record<string, unknown>; defaults: Record<string, unknown> }
 interface Health { status: string; required: { name: string; status: string; latency_ms?: number; error?: string }[]; optional?: { name: string; status: string; latency_ms?: number; error?: string }[]; workers: { running_tasks: number; stalled_tasks: number; failed_tasks: number } }
 
@@ -89,7 +90,7 @@ function ProfileDialog({ profile, open, onOpenChange }: { profile?: ExecProfile;
   const [text, setText] = useState("");
   useEffect(() => {
     if (!open) return;
-    const { id: _id, ...rest } = profile ?? { id: "", name: "", language: "", image: "codepilot/sandbox-python:1.0", cpu_limit: 2, memory_limit_mb: 2048, pids_limit: 512, timeout_seconds: 900, network_policy: "none", allowed_commands: [], default_commands: [], detect_files: [], environment: {}, package_install_policy: "deny", enabled: true };
+    const { id: _id, ...rest } = profile ?? { id: "", name: "", language: "", image: "codepilot/sandbox-python:1.0", cpu_limit: 2, memory_limit_mb: 2048, pids_limit: 512, timeout_seconds: 900, network_policy: "none", allowed_commands: [], default_commands: [], detect_files: [], environment: {}, package_install_policy: "deny", dependency_commands: [], dependency_paths: [], dependency_key_files: [], enabled: true };
     setText(JSON.stringify(rest, null, 2));
   }, [open, profile]);
   const parsed = tryParse(text);
@@ -114,6 +115,7 @@ export function ExecutionTab({ canManage }: { canManage: boolean }) {
   return (
     <Section title="Execution profiles" description="Sandbox containers: non-root, read-only root filesystem, no capabilities, resource limits, network disabled unless allowed."
       action={canManage && <Button size="sm" variant="primary" onClick={() => { setEditing(undefined); setOpen(true); }}>New profile</Button>}>
+      <PackageSourcesCard canManage={canManage} />
       {error && <ErrorState error={error} />}
       {isLoading ? <Skeleton className="h-40" /> : (
         <div className="grid gap-4 lg:grid-cols-2">
@@ -124,7 +126,13 @@ export function ExecutionTab({ canManage }: { canManage: boolean }) {
               <CardBody className="space-y-2 pt-0 text-xs">
                 <div className="flex flex-wrap gap-3 text-muted-foreground"><span>{p.cpu_limit} CPU</span><span>{p.memory_limit_mb} MB</span><span>{p.pids_limit} PIDs</span><span>{p.timeout_seconds}s timeout</span><span>installs: {p.package_install_policy}</span></div>
                 <div><span className="text-muted-foreground">Detects: </span>{p.detect_files.join(", ")}</div>
-                <div className="space-y-1">{p.default_commands.map((c) => <code key={c.command} className="block rounded bg-muted px-2 py-1">{c.command}</code>)}</div>
+                {p.dependency_commands.length > 0 && (
+                  <div className="space-y-1">
+                    <div className="text-muted-foreground">Dependency step (cached: {p.dependency_paths.join(", ")})</div>
+                    {p.dependency_commands.map((c) => <code key={c.command} className="block rounded bg-muted px-2 py-1">{c.command}</code>)}
+                  </div>
+                )}
+                <div className="space-y-1">{p.dependency_commands.length > 0 && <div className="text-muted-foreground">Tests</div>}{p.default_commands.map((c) => <code key={c.command} className="block rounded bg-muted px-2 py-1">{c.command}</code>)}</div>
                 {canManage && <Button size="sm" variant="ghost" onClick={() => { setEditing(p); setOpen(true); }}>Edit</Button>}
               </CardBody>
             </Card>

@@ -1,0 +1,10 @@
+# Third-party images of a CodePilot deployment (docker-compose.yml, including the monitoring profile).
+# The application and sandbox images are added by scripts/offline/images.sh. A backend test checks that this list
+# matches docker-compose.yml, so update both together.
+postgres:16-alpine
+redis:7-alpine
+qdrant/qdrant:v1.12.4
+tecnativa/docker-socket-proxy:0.3
+prom/prometheus:v2.55.1
+prom/alertmanager:v0.27.0
+grafana/grafana:11.3.1

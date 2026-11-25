@@ -38,11 +38,9 @@ if [ "$WITH_IMAGES" = 1 ]; then
   for lang in python node dotnet java; do
     docker build -t "$PREFIX/sandbox-$lang:1.0" "infrastructure/docker/sandbox/$lang"
   done
-  docker compose pull postgres redis qdrant docker-proxy
-  docker save "$PREFIX/backend:$VERSION" "$PREFIX/web:$VERSION" \
-    "$PREFIX/sandbox-python:1.0" "$PREFIX/sandbox-node:1.0" "$PREFIX/sandbox-dotnet:1.0" "$PREFIX/sandbox-java:1.0" \
-    postgres:16-alpine redis:7-alpine qdrant/qdrant:v1.12.4 tecnativa/docker-socket-proxy:0.3 \
-    | gzip > "$OUT/$NAME-images.tar.gz"
+  scripts/offline/images.sh --external | xargs -n1 docker pull --quiet
+  mapfile -t IMAGES < <(CODEPILOT_VERSION=$VERSION scripts/offline/images.sh)
+  docker save "${IMAGES[@]}" | gzip > "$OUT/$NAME-images.tar.gz"
   echo "images: $OUT/$NAME-images.tar.gz"
 fi
 

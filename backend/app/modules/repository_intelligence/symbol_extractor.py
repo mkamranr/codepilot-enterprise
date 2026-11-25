@@ -31,6 +31,9 @@ class Symbol:
     parent: str | None = None
 
 
+_UNAVAILABLE: set[str] = set()
+
+
 @lru_cache(maxsize=16)
 def _parser(language: str):
     from tree_sitter_language_pack import get_parser
@@ -42,7 +45,15 @@ def extract(source: str, language: str | None) -> tuple[list[Symbol], list[str]]
     if language not in DEFINITIONS:
         return [], []
     try:
-        tree = _parser(language).parse(source.encode("utf-8", errors="ignore"))
+        parser = _parser(language)
+    except Exception as exc:  # grammar missing (images bake them in: repository_intelligence/grammars.py)
+        if language not in _UNAVAILABLE:
+            _UNAVAILABLE.add(language)
+            log.warning("tree-sitter grammar for %s is unavailable; symbols are not extracted (%s)",
+                        language, type(exc).__name__)
+        return [], []
+    try:
+        tree = parser.parse(source.encode("utf-8", errors="ignore"))
     except Exception as exc:
         log.debug("tree-sitter parse failed for %s: %s", language, exc)
         return [], []

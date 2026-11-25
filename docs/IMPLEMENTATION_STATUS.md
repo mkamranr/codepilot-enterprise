@@ -1,6 +1,6 @@
 # Implementation status
 
-_Last updated: 2026-11-24 (Round 4 - Phase 8 production readiness)_
+_Last updated: 2026-11-25 (Round 5 - sandbox dependencies, alert delivery, air-gapped installation; v0.2.0)_
 
 Round 1 delivers Phase 0 plus a thin but real path through Phases 1-6 of the roadmap (spec §23). An engineer can sign in with GitLab, pick an issue, and watch agents analyse, plan, code, test and review. They approve at each gate and get a merge request. The five architectural decisions are in place throughout:
 
@@ -11,6 +11,95 @@ Round 1 delivers Phase 0 plus a thin but real path through Phases 1-6 of the roa
 | LangGraph + Postgres checkpoints | `workflows/{graph_builder,nodes,routing,checkpointing,runner}.py` | Workflow tests rebuild the graph from the checkpoint between every approval (simulated worker restart), retry from checkpoint, stalled-task recovery |
 | Isolated execution | `modules/execution/{docker_executor,command_validator}.py`, `workers/sandbox_worker.py` | Container-spec assertions (network none, read-only, UID 1000, cap_drop ALL, no-new-privileges, pids/mem/cpu); command allowlist; symlink escape hardening |
 | Configuration-driven AI | `modules/ai_providers/{model_registry,openai_compatible}.py`, Admin → AI & Agents | Test changes the model and prompt mid-task; the next node uses the new config with no restart |
+
+## Phase report - Round 5: sandbox dependencies, alert delivery, air-gapped installation (v0.2.0)
+
+```text
+SCOPE: the three follow-ups after the first real run on the connected server (spec §10.2, §10.3 "package
+installation policy", §21, §23 Phase 8 "offline deployment works with preloaded images and dependencies").
+STATUS: Complete and verified locally without Docker. Docker runtime (package-proxy networking, Alertmanager
+delivery, docker load of a real bundle) is config-validated and covered by tests with stubs, not run here.
+
+PROJECT DEPENDENCIES IN SANDBOXES:
+- Execution profiles: dependency_commands (when_exists / unless_exists), dependency_paths (cached),
+  dependency_key_files (cache key). Migration 0005 adds them and fills in the four built-in profiles.
+- Package sources (Admin -> Configuration -> Execution, off by default): allowed hosts (public registries by
+  default), pip / npm / Maven / NuGet mirrors, CA certificate, cache switch. Mirror hosts are allowed
+  automatically; credentials in mirror URLs are refused.
+- Workflow: test_planning classifies dependency commands with the profile's package_install_policy (deny /
+  approval / allow -> the existing sensitive-command approval). If package sources are off, the timeline says so.
+- Sandbox worker: commands of kind "dependencies" run first, in a container attached only to the internal network
+  codepilot-sandbox-deps (same hardening as test containers). Package-manager configuration is generated in
+  /workspace/.codepilot/home (pip.conf, .npmrc, Maven settings.xml with proxy + mirror, Gradle properties,
+  NuGet.Config). Results are cached per project (key: project, image, environment, commands, paths, sources, key
+  file contents), copied (never hard-linked), LRU-pruned at SANDBOX_DEPENDENCY_CACHE_MAX_MB. Tests then run with
+  network none. A failed install stops before the tests and is reported to the Testing Agent as an environment
+  issue.
+- package-proxy (app/modules/execution/package_proxy.py, stdlib only, own container: networks sandbox-deps +
+  egress, read-only, no secrets): CONNECT and plain-HTTP forwarding to allow-listed host[:port] / *.domain only;
+  loopback, link-local (metadata), multicast and unspecified addresses always refused; optional upstream
+  corporate proxy; every decision logged.
+- Hardening found on the way: a repository-provided .codepilot (directory or symlink) is replaced in the sandbox
+  copy; cached paths are never followed through symlinks.
+
+ALERT DELIVERY:
+- Alertmanager (monitoring profile). alertmanager-config renders its configuration from ALERT_* in .env into a
+  volume (network none). Receivers: CodePilot in-app (always), e-mail, Slack, Microsoft Teams, generic webhook,
+  outbound proxy. Routing: critical/warning everywhere, info in-app only; BackendDown inhibits MetricsStale.
+- In-app receiver: POST /internal/alerts (not proxied by nginx; bearer = HMAC(SESSION_SECRET)). Notifies every
+  active user whose role can manage settings and writes ops.alert_firing / ops.alert_resolved audit entries.
+- make alerts-reload, make alerts-test.
+
+AIR-GAPPED INSTALLATION:
+- scripts/offline/build-bundle.sh (make offline-bundle): builds and pulls every image, verifies the backend works
+  with network none, docker save, source archive, installer, guide, image IDs, SHA256SUMS -> one .tar + .sha256.
+- install.sh: verifies checksums, checks Docker, loads images, unpacks the release, creates .env with generated
+  secrets (first install) or keeps it (upgrade), sets COMPOSE_FILE to add docker-compose.offline.yml
+  (pull_policy: never for every service), prepares the sandbox directory, runs preflight.
+- scripts/offline/preflight.sh (make preflight): .env secrets and URL/cookie consistency, every image present,
+  compose config valid, sandbox directory owner, disk space, backend grammars offline.
+- One image list (infrastructure/offline/images.txt + scripts/offline/images.sh) shared by the bundle,
+  preflight, make save-images and release.sh.
+- docs/OFFLINE_INSTALL.md: build, transfer, install, configure with internal GitLab/LLM/mirror, upgrade,
+  troubleshooting.
+
+BUG FIXED (runtime internet dependency):
+- tree-sitter-language-pack 1.x downloads grammar libraries from GitHub on first use. In containers that meant a
+  download after every restart, and no symbol extraction at all without internet (the failure was only logged
+  at debug level). The grammars are now downloaded at image build time into /opt/tree-sitter
+  (repository_intelligence/grammars.py); verified with the network blocked. Missing grammars are logged once.
+
+TESTS:
+- tests/unit/test_sandbox_dependencies.py: container networks per phase, layout and proxy environment, generated
+  configuration for every package manager, install -> offline tests -> cache reuse, cache key changes and
+  per-project scope, failed install, cache off, repository .codepilot symlink, symlinked dependency path, LRU
+  pruning, path validation, nested key files, package source validation, allow-list rules, refused addresses,
+  real CONNECT tunnel and HTTP forwarding through the proxy, 403 for other hosts.
+- tests/workflows/test_sandbox_dependencies.py: step skipped while package sources are off; planned with spec
+  (paths, scope, effective hosts, mirror) when on; approval policy pauses the task; admin API validation.
+- tests/security/test_alert_delivery.py: rendered configuration (minimal / every channel / errors), routing,
+  every rule severity routed, compose + Prometheus wiring, webhook token, notifications for admins only, audit.
+- tests/integration/test_offline_bundle.py: image list covers every compose service and seeded sandbox image;
+  offline override covers every service; scripts share the list; shell syntax; installer run against a stub
+  docker (first install with generated secrets, upgrade keeps them, never pulls), tampered bundle refused,
+  preflight findings.
+
+TEST RESULTS (2026-11-25, Windows 10, Python 3.12, Node 20.18):
+- backend: 257 passed, 1 skipped; API contract: 112 frontend calls, 0 not served; browser E2E 6/6; ruff clean (backend, scripts, evaluation harness).
+- frontend: 21 passed; tsc strict clean; eslint clean; production build OK; air-gap check passed.
+
+NOT VERIFIED HERE:
+- package-proxy and the dependency network with real Docker and real registries; Alertmanager delivering to a
+  real SMTP relay / chat; building and loading a real bundle (docker save/load). The logic of each is tested with
+  stubs; run `make preflight`, a task on a project with dependencies, and `make alerts-test` on the server.
+
+KNOWN LIMITATIONS:
+- mvn dependency:go-offline does not resolve every plugin dependency (e.g. Surefire providers); see
+  OPERATIONS.md section 11. Gradle has no default dependency step.
+- The CA certificate in Package sources covers pip and npm; Java and .NET need it in a derived image.
+- One package allow-list per installation (the last organization's settings win if several organizations exist).
+- The offline bundle targets the build machine's CPU architecture (x86_64).
+```
 
 ## Phase report - Round 4: Phase 8 production readiness (spec §21, §22, §23 Phase 8)
 
@@ -393,6 +482,7 @@ NEXT PHASE:
 - Phase 7 follow-ups: per-project policy override UI, audit retention.
 - (Done in Round 4) Phase 8: operational metrics, alerts, dashboards, backup/restore, runbook, release package,
   browser E2E suite, AI evaluation harness.
-- Next: real-model evaluation baseline on the target vLLM; offline (air-gapped) bundle; multi-host sandbox pool;
-  Alertmanager routing; E2E in CI with Docker (real sandbox).
+- (Done in Round 5) Project dependencies in sandboxes, Alertmanager delivery, offline (air-gapped) bundle.
+- Next: real-model evaluation baseline on the target vLLM; multi-host sandbox pool; E2E in CI with Docker (real
+  sandbox and package proxy); per-project policy override UI; audit retention.
 ```

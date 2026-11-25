@@ -30,6 +30,8 @@ from app.modules.administration.health_service import check_health
 from app.modules.approvals.policy_engine import POLICY_MODELS, PolicyService
 from app.modules.engineering_tasks.lifecycle import RUNNING
 from app.modules.execution.command_validator import validate_template
+from app.modules.execution.dependency_cache import validate_dependency_path
+from app.modules.execution.package_sources import PackageSources, get_package_sources, save_package_sources
 from app.modules.gitlab.http import build_http_client
 from app.modules.repository_intelligence.settings import (
     IndexingSettings,
@@ -233,6 +235,24 @@ async def put_indexing(value: IndexingSettings, request: Request, current: Curre
     return value
 
 
+# ------------------------------------------------------------------ package sources (sandbox dependency step)
+@router.get("/package-sources", response_model=PackageSources)
+async def get_sources(current: CurrentUser = VIEW, db: AsyncSession = DB_SESSION):
+    return await get_package_sources(db, current.org_id)
+
+
+@router.put("/package-sources", response_model=PackageSources)
+async def put_sources(value: PackageSources, request: Request, current: CurrentUser = MANAGE,
+                      db: AsyncSession = DB_SESSION):
+    if value.enabled and not value.effective_hosts():
+        raise ValidationError("Add at least one allowed host or mirror before enabling package sources.")
+    await save_package_sources(db, current.org_id, value)
+    await record_config_change(db, org_id=current.org_id, user_id=current.id, resource_type="package_sources",
+                               resource_id=None, action="updated", data=value.model_dump(mode="json"),
+                               ip=client_ip(request))
+    return value
+
+
 # ------------------------------------------------------------------ execution profiles
 class ExecutionProfileIn(BaseModel):
     name: str = Field(..., min_length=1, max_length=200)
@@ -248,6 +268,9 @@ class ExecutionProfileIn(BaseModel):
     detect_files: list[str] = Field(default_factory=list)
     environment: dict[str, str] = Field(default_factory=dict)
     package_install_policy: str = Field("deny", pattern="^(deny|approval|allow)$")
+    dependency_commands: list[dict] = Field(default_factory=list, max_length=20)
+    dependency_paths: list[str] = Field(default_factory=list, max_length=20)
+    dependency_key_files: list[str] = Field(default_factory=list, max_length=50)
     enabled: bool = True
 
 
@@ -264,6 +287,17 @@ async def _validate_profile(db, current, body: ExecutionProfileIn) -> None:
         if not isinstance(c.get("command"), str):
             raise ValidationError("Each default command needs a 'command' string.")
         validate_template(c["command"])
+    for c in body.dependency_commands:
+        if not isinstance(c.get("command"), str):
+            raise ValidationError("Each dependency command needs a 'command' string.")
+        validate_template(c["command"])
+        for k in ("when_exists", "unless_exists"):
+            if not isinstance(c.get(k, []), list):
+                raise ValidationError(f"'{k}' must be a list of file names.")
+    body.dependency_paths = [validate_dependency_path(x) for x in body.dependency_paths]
+    if body.dependency_commands and not body.dependency_paths:
+        raise ValidationError("Dependency commands need at least one dependency path to cache and reuse "
+                              "(for example node_modules or .codepilot/python).")
     sensitive = [k for k in body.environment if any(s in k.upper() for s in ("TOKEN", "SECRET", "PASSWORD", "KEY"))]
     if sensitive:
         raise ValidationError(f"Do not store secrets in execution environment variables: {sensitive}")

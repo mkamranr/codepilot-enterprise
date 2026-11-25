@@ -13,7 +13,7 @@ x-logging: &logging
   options: { max-size: "${LOG_MAX_SIZE:-20m}", max-file: "${LOG_MAX_FILES:-5}" }
 
 x-backend: &backend
-  image: ${CODEPILOT_IMAGE_PREFIX:-codepilot}/backend:${CODEPILOT_VERSION:-0.1.0}
+  image: ${CODEPILOT_IMAGE_PREFIX:-codepilot}/backend:${CODEPILOT_VERSION:-0.2.0}
   build: { context: ./backend, dockerfile: ../infrastructure/docker/backend.Dockerfile }
   env_file: .env
   environment:
@@ -32,7 +32,7 @@ x-backend: &backend
 
 services:
   nginx:
-    image: ${CODEPILOT_IMAGE_PREFIX:-codepilot}/web:${CODEPILOT_VERSION:-0.1.0}
+    image: ${CODEPILOT_IMAGE_PREFIX:-codepilot}/web:${CODEPILOT_VERSION:-0.2.0}
     build:
       context: ./frontend
       dockerfile: ../infrastructure/docker/frontend.Dockerfile
@@ -90,6 +90,9 @@ services:
       # Host path == container path, so the bind mounts it asks the Docker daemon to create resolve correctly.
       EXECUTION_DATA_DIR: ${EXECUTION_DATA_HOST_DIR:-/srv/codepilot/execution}
       EXECUTION_DATA_HOST_DIR: ${EXECUTION_DATA_HOST_DIR:-/srv/codepilot/execution}
+      # Dependency step (Admin Settings -> Execution -> Package sources): containers join only this network.
+      SANDBOX_DEPENDENCY_NETWORK: codepilot-sandbox-deps
+      PACKAGE_PROXY_URL: http://package-proxy:3128
     volumes:
       - repository_data:/data/repositories:ro
       - ${EXECUTION_DATA_HOST_DIR:-/srv/codepilot/execution}:${EXECUTION_DATA_HOST_DIR:-/srv/codepilot/execution}
@@ -120,8 +123,33 @@ services:
     restart: unless-stopped
     logging: *logging
 
+  # The only service sandbox dependency steps can reach: an allow-list forward proxy for package registries or
+  # internal mirrors. No database, no secrets; it reads the allow-list the sandbox worker writes.
+  package-proxy:
+    image: ${CODEPILOT_IMAGE_PREFIX:-codepilot}/backend:${CODEPILOT_VERSION:-0.2.0}
+    build: { context: ./backend, dockerfile: ../infrastructure/docker/backend.Dockerfile }
+    command: ["python", "-m", "app.modules.execution.package_proxy"]
+    user: "1000:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      PACKAGE_PROXY_ALLOWLIST_FILE: ${EXECUTION_DATA_HOST_DIR:-/srv/codepilot/execution}/.package-proxy/allowlist.json
+      # Optional corporate proxy for outbound connections: http://[user:pass@]proxy.corp:8080
+      PACKAGE_PROXY_UPSTREAM: ${PACKAGE_PROXY_UPSTREAM:-}
+    volumes:
+      - ${EXECUTION_DATA_HOST_DIR:-/srv/codepilot/execution}:${EXECUTION_DATA_HOST_DIR:-/srv/codepilot/execution}:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 3128), 3).close()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    networks: [sandbox-deps, egress]
+    restart: unless-stopped
+    logging: *logging
+
   migrate:
-    image: ${CODEPILOT_IMAGE_PREFIX:-codepilot}/backend:${CODEPILOT_VERSION:-0.1.0}
+    image: ${CODEPILOT_IMAGE_PREFIX:-codepilot}/backend:${CODEPILOT_VERSION:-0.2.0}
     # Same image as backend; declared buildable so `pull --ignore-buildable` skips it instead of hitting a registry.
     build: { context: ./backend, dockerfile: ../infrastructure/docker/backend.Dockerfile }
     env_file: .env
@@ -182,6 +210,32 @@ services:
     restart: unless-stopped
     logging: *logging
 
+  # Renders the Alertmanager configuration from ALERT_* in .env (docs/OPERATIONS.md, "Alert delivery").
+  alertmanager-config:
+    image: ${CODEPILOT_IMAGE_PREFIX:-codepilot}/backend:${CODEPILOT_VERSION:-0.2.0}
+    build: { context: ./backend, dockerfile: ../infrastructure/docker/backend.Dockerfile }
+    profiles: [monitoring]
+    env_file: .env
+    user: "0:0"  # writes into the fresh config volume; no network, exits immediately
+    command: ["python", "-m", "app.modules.administration.alerts", "render", "/config/alertmanager.yml"]
+    volumes: [alertmanager_config:/config]
+    network_mode: none
+    logging: *logging
+
+  alertmanager:
+    image: prom/alertmanager:v0.27.0
+    profiles: [monitoring]
+    command: ["--config.file=/config/alertmanager.yml", "--storage.path=/alertmanager",
+              "--web.external-url=${ALERTMANAGER_EXTERNAL_URL:-http://localhost:9093}"]
+    volumes:
+      - alertmanager_config:/config:ro
+      - alertmanager_data:/alertmanager
+    networks: [internal, egress]  # egress: SMTP, Slack, Teams, webhooks
+    depends_on:
+      alertmanager-config: { condition: service_completed_successfully }
+    restart: unless-stopped
+    logging: *logging
+
   grafana:
     image: grafana/grafana:11.3.1
     profiles: [monitoring]
@@ -202,6 +256,10 @@ networks:
   edge: {}
   internal: {}
   sandbox-control: { internal: true }
+  # Sandbox dependency steps: no route out; the package proxy is the only other member.
+  sandbox-deps: { internal: true, name: codepilot-sandbox-deps }
+  # Outbound access for the package proxy only.
+  egress: {}
 
 volumes:
   postgres_data: {}
@@ -210,3 +268,5 @@ volumes:
   repository_data: {}
   prometheus_data: {}
   grafana_data: {}
+  alertmanager_config: {}
+  alertmanager_data: {}

@@ -16,7 +16,11 @@ class TestingAgent(BaseAgent[TestAnalysis]):
                       f"passed={r['passed']} failed={r['failed']} skipped={r['skipped']}")
             parts.append(header + "\n" + untrusted("sandbox-output", (failed + "\n" + r["output"][-12000:]).strip(),
                                                     16000))
-        return (f"Task: {inp['title']}\nChanged files: {', '.join(inp['changed_files'])}\n\n"
+        note = ""
+        if any(r["kind"] == "dependencies" and r["status"] != "passed" for r in inp["results"]):
+            note = ("Note: kind=dependencies is the dependency installation step. It failed, so the tests did not "
+                    "run. Unless the change itself broke a dependency manifest, this is an environment issue.\n\n")
+        return (f"Task: {inp['title']}\nChanged files: {', '.join(inp['changed_files'])}\n\n{note}"
                 f"Sandbox network access: {inp.get('network', 'disabled')}\n\n"
                 "Sandbox results:\n" + "\n\n".join(parts))
 

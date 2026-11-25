@@ -44,7 +44,8 @@ CodePilot is built around those constraints:
 - **Your model, your network.** Agents talk to your own OpenAI-compatible endpoint (for example vLLM). The UI loads nothing from the internet.
 - **Your GitLab permissions.** Each user signs in with GitLab OAuth, and every GitLab call uses that user's own token. There is no shared admin token, and nobody can do through CodePilot what they cannot do in GitLab.
 - **Humans decide.** Plans, high-risk changes, sensitive commands and merge requests wait for approval. Every decision is recorded in the audit log.
-- **Isolated execution.** Repository code and tests run only in throw-away sandbox containers: no network, read-only root, non-root user, no capabilities, and resource limits.
+- **Isolated execution.** Repository code and tests run only in throw-away sandbox containers: no network, read-only root, non-root user, no capabilities, and resource limits. Project dependencies are installed in a separate step that can reach only allow-listed package registries or your internal mirror, and then cached.
+- **Air-gap ready.** A single offline bundle installs CodePilot on a server without internet access. The running system needs nothing from the internet.
 - **Measurable quality.** A built-in evaluation suite scores your model on reproducible engineering tasks. It uses hidden tests, not the model's own confidence.
 
 ## Features
@@ -141,9 +142,10 @@ Changes apply on the next agent step, with no rebuild or restart.
 
 ### 📊 Operations ready
 - Prometheus metrics and 13 alert rules.
+- Alert delivery in-app, by e-mail, Slack, Teams or webhook.
 - Provisioned Grafana dashboards: overview, agents & LLM, security.
 - Backup / verify / restore scripts.
-- Health checks and log rotation.
+- Offline installation bundle with preflight checks.
 - An operations runbook.
 
 </td>
@@ -204,6 +206,7 @@ flowchart TB
     W --> LLM[[Your LLM<br/>OpenAI-compatible]]
     W --> GL[[Your GitLab<br/>per-user OAuth]]
     S --> DP[Docker socket proxy] --> SB[Sandbox containers<br/>no network · read-only · non-root]
+    SB -. dependency step only .-> PP[Package proxy<br/>allow-listed registries / mirror]
     B[Scheduler] --> R
 ```
 
@@ -212,6 +215,7 @@ flowchart TB
 | `backend` | REST API, sessions, RBAC, live task events (SSE), Prometheus metrics |
 | `worker` | LangGraph workflows, repository indexing, maintenance |
 | `sandbox-worker` | The **only** process with Docker access, through a socket proxy limited to container endpoints |
+| `package-proxy` | The only service a sandbox dependency step can reach; connects only to allow-listed package registries or mirrors |
 | `scheduler` | Re-queues stalled tasks and refreshes repository indexes |
 
 **Tech stack**
@@ -221,7 +225,7 @@ flowchart TB
 | Backend | Python 3.12, FastAPI, SQLAlchemy (async), Alembic, Celery, LangGraph, Tree-sitter |
 | Data | PostgreSQL 16, Redis 7, Qdrant |
 | Frontend | React 18, TypeScript, Vite, Tailwind, Radix UI, TanStack Query, Monaco. All bundled locally, no CDN. |
-| Operations | Docker Compose, nginx, Prometheus, Grafana |
+| Operations | Docker Compose, nginx, Prometheus, Alertmanager, Grafana |
 
 ## Quick start
 
@@ -240,6 +244,8 @@ Next:
 3. Point the AI provider at your model.
 
 The full walkthrough, including the GitLab OAuth app, HTTPS and AI setup, is in **[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)**.
+
+**Air-gapped network.** Run `make offline-bundle` on a connected machine, copy the file over, then run `sudo ./install.sh` on the target. See **[docs/OFFLINE_INSTALL.md](docs/OFFLINE_INSTALL.md)**.
 
 **Develop locally.** No Docker is needed. You need Python 3.12 with [uv](https://docs.astral.sh/uv/), and Node 20 or newer.
 
@@ -264,8 +270,9 @@ On Linux or macOS, use `make init` and `make check`.
 
 | Document | Contents |
 |---|---|
-| [Deployment guide](docs/DEPLOYMENT.md) | Server requirements, configuration, HTTPS, GitLab and AI setup, first task, troubleshooting |
-| [Operations runbook](docs/OPERATIONS.md) | Monitoring and alerts, backups and restores, upgrades, scaling, recovery, key rotation, incidents |
+| [Deployment guide](docs/DEPLOYMENT.md) | Server requirements, configuration, HTTPS, GitLab and AI setup, project dependencies, first task, troubleshooting |
+| [Air-gapped installation](docs/OFFLINE_INSTALL.md) | Offline bundle, installer, internal mirrors, offline upgrades |
+| [Operations runbook](docs/OPERATIONS.md) | Monitoring, alert delivery, sandbox dependencies, backups and restores, upgrades, scaling, recovery, key rotation, incidents |
 | [AI evaluation](evaluation/README.md) | Scenarios, metrics and how to evaluate your model |
 | [Implementation status](docs/IMPLEMENTATION_STATUS.md) | What is implemented and verified, and what comes next |
 | [Changelog](CHANGELOG.md) | Release history |
@@ -287,8 +294,9 @@ docs/             Deployment, operations and status documentation
 - [x] Repository intelligence (indexing, symbols, hybrid search)
 - [x] Administration and security hardening
 - [x] Production readiness: monitoring, backups, E2E and AI evaluation
-- [ ] Project dependencies inside sandboxes (derived images or internal package mirror)
-- [ ] Offline installation bundle for air-gapped networks
+- [x] Project dependencies inside sandboxes (allow-listed package proxy, internal mirrors, per-project cache)
+- [x] Alert delivery (in-app, e-mail, Slack, Teams, webhook)
+- [x] Offline installation bundle for air-gapped networks
 - [ ] Multi-host sandbox pool
 
 ## License

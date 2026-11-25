@@ -45,7 +45,8 @@ from app.modules.approvals.service import ApprovalService, ApprovalType
 from app.modules.engineering_tasks.events import TaskEventService
 from app.modules.engineering_tasks.lifecycle import Stage, TaskStatus
 from app.modules.execution.command_validator import classify
-from app.modules.execution.schemas import SandboxCommand, SandboxProfile, SandboxRequest
+from app.modules.execution.package_sources import get_package_sources
+from app.modules.execution.schemas import DependencySpec, SandboxCommand, SandboxProfile, SandboxRequest
 from app.modules.gitlab.client import GitLabClient, access_level_of
 from app.modules.gitlab.http import build_http_client
 from app.modules.gitlab.token_provider import TokenProvider
@@ -57,6 +58,16 @@ from app.workflows.state import EngineeringTaskState
 log = logging.getLogger(__name__)
 MAX_CODING_FILES = 25
 MAX_DIFF_CHARS = 80_000
+
+
+def _applies(command: dict, names: set[str]) -> bool:
+    """``when_exists`` / ``unless_exists``: glob patterns matched against the repository's top-level entries."""
+    def any_match(patterns) -> bool:
+        return any(fnmatch.filter(names, p) for p in patterns or [])
+
+    if command.get("when_exists") and not any_match(command["when_exists"]):
+        return False
+    return not any_match(command.get("unless_exists"))
 
 
 class WorkflowCancelled(Exception):
@@ -511,10 +522,10 @@ class WorkflowNodes:
             profiles = (await db.execute(q.order_by(ExecutionProfile.name))).scalars().all()
         chosen = None
         wanted = self._settings(state).get("execution_profile_id")
+        names = {p.name for p in ws.work.iterdir()} if ws.work.is_dir() else set()
         if wanted:
             chosen = next((p for p in profiles if str(p.id) == wanted), None)
         if chosen is None:
-            names = {p.name for p in ws.work.iterdir()} if ws.work.is_dir() else set()
             for p in profiles:
                 if any(fnmatch.filter(names, pattern) for pattern in p.detect_files or []):
                     chosen = p
@@ -527,6 +538,29 @@ class WorkflowNodes:
                     "test_results": {"runs": [], "reason": "no matching execution profile"}}
         network = chosen.network_policy == "bridge" and sec.network_access_policy != "deny"
         planned, pending, denied = [], [], []
+        # Dependency step: runs first, behind the package proxy (allow-listed registries/mirrors only).
+        dep_commands = [c for c in chosen.dependency_commands or [] if _applies(c, names)]
+        if dep_commands:
+            async with self.sf() as db:
+                sources = await get_package_sources(db, uuid.UUID(state["org_id"]))
+            if not sources.enabled:
+                async with self._task(state) as (db, task, ev):
+                    await ev.emit(task, "test.dependencies_skipped",
+                                  "Project dependencies are not installed: package sources are disabled (Admin "
+                                  "Settings → Configuration → Execution → Package sources)",
+                                  level="warning", stage=Stage.TESTING.value)
+                dep_commands = []
+        for c in dep_commands:
+            dec = classify(c["command"], allowed_templates=chosen.allowed_commands or [],
+                           package_install_policy=chosen.package_install_policy, network_enabled=True)
+            item = {"kind": "dependencies", "command": dec.command, "argv": dec.argv, "reason": dec.reason}
+            if dec.status == "allowed" or (dec.status == "approval" and
+                                           dec.command in (state.get("approved_commands") or [])):
+                planned.append(item)
+            elif dec.status == "approval":
+                pending.append(item)
+            else:
+                denied.append(item)
         for c in chosen.default_commands or []:
             if c.get("when_exists") and not any(ws.is_file(f) for f in c["when_exists"]):
                 continue
@@ -577,10 +611,23 @@ class WorkflowNodes:
         await self._begin(state, Stage.TESTING, TaskStatus.TESTING, "testing_agent", iteration=iteration)
         async with self.sf() as db:
             profile = await db.get(ExecutionProfile, uuid.UUID(state["execution_profile"]))
+            sources = await get_package_sources(db, uuid.UUID(state["org_id"]))
+        dependencies = None
+        if any(c["kind"] == "dependencies" for c in commands):
+            if sources.enabled:
+                dependencies = DependencySpec(
+                    paths=profile.dependency_paths or [], key_files=profile.dependency_key_files or [],
+                    cache_scope=state["project_id"], cache_enabled=sources.cache_enabled,
+                    allowed_hosts=sources.effective_hosts(), pip_index_url=sources.pip_index_url,
+                    npm_registry=sources.npm_registry, maven_mirror_url=sources.maven_mirror_url,
+                    nuget_source_url=sources.nuget_source_url, ca_certificate=sources.ca_certificate)
+            else:  # disabled since planning
+                commands = [c for c in commands if c["kind"] != "dependencies"]
         async with self._task(state) as (db, task, ev):
             await ev.emit(task, "test.started", f"Running {len(commands)} command(s) in sandbox '{profile.name}'",
                           agent="testing_agent", stage=Stage.TESTING.value,
-                          data={"commands": [c["command"] for c in commands], "image": profile.image})
+                          data={"commands": [c["command"] for c in commands], "image": profile.image,
+                                "dependency_step": dependencies is not None})
         request = SandboxRequest(
             task_id=state["task_id"], run_id=f"{state['task_id']}-{iteration}-{uuid.uuid4().hex[:6]}",
             workspace=state["repository_path"],
@@ -588,8 +635,13 @@ class WorkflowNodes:
                                    memory_limit_mb=profile.memory_limit_mb, pids_limit=profile.pids_limit,
                                    timeout_seconds=profile.timeout_seconds, network_policy=profile.network_policy,
                                    environment=profile.environment or {}),
-            commands=[SandboxCommand(kind=c["kind"], command=c["command"], argv=c["argv"]) for c in commands])
+            commands=[SandboxCommand(kind=c["kind"], command=c["command"], argv=c["argv"]) for c in commands],
+            dependencies=dependencies)
         result = await self.deps.sandbox.run(request)
+        if result.error:
+            async with self._task(state) as (db, task, ev):
+                await ev.emit(task, "test.dependencies_failed", result.error, level="warning",
+                              agent="testing_agent", stage=Stage.TESTING.value)
         runs = [r.model_dump() for r in result.results]
         failed = [r for r in runs if r["status"] != "passed"]
         analysis = None

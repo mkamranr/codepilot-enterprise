@@ -196,7 +196,7 @@ def test_backup_scripts_are_consistent_with_compose():
     restore = (REPO / "scripts" / "ops" / "restore.sh").read_text(encoding="utf-8")
     stopped = re.search(r"compose stop ([a-z\- ]+?) >", restore).group(1).split()
     app_services = {n for n, s in services.items() if s.get("image", "").startswith("${CODEPILOT_IMAGE_PREFIX")
-                    and n != "migrate"}
+                    and n not in ("migrate", "package-proxy", "alertmanager-config")}  # no database access
     assert set(stopped) == app_services, "restore.sh must stop every application service before replacing the DB"
     assert "migrate" in services and services["migrate"]["command"] == ["alembic", "upgrade", "head"]
     for name, svc in services.items():

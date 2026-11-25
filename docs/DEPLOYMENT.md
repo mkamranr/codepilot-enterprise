@@ -2,7 +2,7 @@
 
 This guide builds and runs CodePilot Enterprise on one Linux server with internet access. All images are built on the server from this repository. It then shows how to run a task and watch its progress.
 
-> Air-gapped installation (building images elsewhere and loading them offline) will be documented separately once the platform is fully implemented.
+> For an air-gapped network (images built on a connected machine and installed from an offline bundle), follow [OFFLINE_INSTALL.md](OFFLINE_INSTALL.md) instead.
 
 ---
 
@@ -18,6 +18,7 @@ This guide builds and runs CodePilot Enterprise on one Linux server with interne
 The server must be able to reach:
 - **the internet** while building: Docker Hub, ghcr.io, PyPI, npm, and the Debian/Alpine package mirrors.
 - **your GitLab** over HTTPS. The worker clones and pushes with each signed-in user's own OAuth token.
+- **package registries** (PyPI, npm, Maven Central, NuGet) or your internal mirror, only if you enable project dependencies in sandboxes (6.6). Only the `package-proxy` service connects to them, and only to the hosts you allow.
 - **your LLM endpoint** (vLLM or any other OpenAI-compatible server).
 
 Users' browsers must be able to reach the server on `HTTP_PORT` (default 80), or reach your HTTPS reverse proxy in front of it.
@@ -152,7 +153,9 @@ docker compose exec backend python -c "import urllib.request;print(urllib.reques
 ```
 If a service keeps restarting, run `docker compose logs <service>`. The usual cause is a startup refusal that names the missing or weak setting.
 
-To start the optional monitoring stack, run `make monitoring` (= `docker compose --profile monitoring up -d`). Grafana runs on port 3000; sign in as `admin` with `GRAFANA_ADMIN_PASSWORD`.
+To start the optional monitoring stack, run `make monitoring` (= `docker compose --profile monitoring up -d`). It starts Prometheus, Alertmanager and Grafana. Grafana runs on port 3000; sign in as `admin` with `GRAFANA_ADMIN_PASSWORD`.
+
+Alerts always appear as notifications for administrators inside CodePilot. To also receive them by e-mail, Slack, Teams or a webhook, set the `ALERT_*` variables in `.env`. Then run `make alerts-reload` and `make alerts-test` ([OPERATIONS.md](OPERATIONS.md), "Alert delivery").
 
 **Take a first backup** once everything is up, and check that it restores:
 ```bash
@@ -223,13 +226,40 @@ Review these once, then whenever your policies change. Every change is versioned
    search still work. Then open a project → **Code Intelligence** → **Index branch**. Optionally set an
    auto-refresh interval so indexed branches stay current. Indexes are stored in Postgres and the `qdrant`
    service, and later runs only process changed files.
-6. **Configuration → Execution:** the execution profiles point at the sandbox images built in step 3. Sandboxes have no network, so if a project's tests need extra packages, build a derived image with them installed. Base it on `infrastructure/docker/sandbox/<lang>/Dockerfile` and point the profile at the new image.
+6. **Configuration → Execution:** the execution profiles point at the sandbox images built in step 3. Tests always run without network. For projects whose tests need packages, see 6.6.
+
+### 6.6 Project dependencies in sandboxes
+Most projects need their own packages to run their tests (for example the libraries in `requirements.txt` or `package.json`). CodePilot installs them in a separate **dependency step** before the tests, then caches them per project. It is off by default, because it gives sandboxes limited network access.
+
+1. Open **Admin Settings → Configuration → Execution → Package sources** and turn on **Install project dependencies in sandboxes**.
+2. **Allowed hosts** lists the public registries by default: `pypi.org`, `files.pythonhosted.org`, `registry.npmjs.org`, Maven Central and NuGet. If you have an internal mirror (Nexus, Artifactory), enter its URLs under the mirror fields and remove the public hosts.
+3. If the mirror or a TLS-inspecting proxy uses an internal CA, paste it under **CA certificate**. Behind a corporate proxy, also set `PACKAGE_PROXY_UPSTREAM=http://proxy.corp:8080` in `.env` and run `docker compose up -d package-proxy`.
+4. **Save.** The next test run installs the dependencies. Later runs reuse them from the cache while the manifests and lock files are unchanged.
+
+The built-in profiles install from:
+
+| Profile | When the repository has | Command |
+|---|---|---|
+| Python | `requirements.txt`, `requirements-dev.txt`, `requirements-test.txt` | `python -m pip install --user -r <file>` |
+| Node.js | `package-lock.json` / only `package.json` | `npm ci --ignore-scripts` / `npm install --ignore-scripts` (skipped if `node_modules` is committed) |
+| .NET | `*.sln` or `*.csproj` | `dotnet restore` |
+| Java | `pom.xml` | `mvn dependency:go-offline` |
+
+How it stays isolated:
+- The dependency step runs in a sandbox container whose only network is an internal Docker network.
+- On that network, the only reachable service is `package-proxy`, which connects only to the allowed hosts. Everything else is refused and logged.
+- The tests then run in a new container with **no network**, as before.
+- The Task Details **Tests** tab shows the dependency step as its own row (`dependencies`), including its output.
+
+To change the commands, edit a profile (**Execution profiles → Edit**): `dependency_commands`, `dependency_paths` (cached folders) and `dependency_key_files` (what invalidates the cache). Set a profile's `package_install_policy` to `approval` to have a person approve each install, or `deny` to switch it off for that profile. Details, the cache and Maven caveats: [OPERATIONS.md](OPERATIONS.md), section 11.
+
+Projects that need system packages or a different runtime version still need a derived sandbox image. Base it on `infrastructure/docker/sandbox/<lang>/Dockerfile`, then point the profile's `image` at it.
 
 ---
 
 ## 7. Run a task and watch the progress
 
-For the first task, pick a small repository whose tests need **no extra packages** (for example plain `pytest` or `node --test`). Sandboxes have no network, so dependencies can't be installed during the test run; for projects that need them, see 6.5 step 6.
+For the first task, pick a small repository. If its tests need packages, enable project dependencies first (6.6).
 
 1. **Projects → New Project:** pick a GitLab repository where you have Developer access or higher.
 2. Open the project, then either:
@@ -306,7 +336,11 @@ cannot be decrypted.
 | Timeline only updates after a page refresh | The front proxy is buffering SSE; see the options in 4.3 |
 | Testing stage fails: *image not found* | Run `make sandbox-images`, or build the image named in the execution profile |
 | Testing stage fails: *permission denied* in the workspace | `EXECUTION_DATA_HOST_DIR` isn't owned by `1000:1000` (4.1) |
-| Tests fail because packages can't be downloaded | Sandboxes have no network by design. Bake the dependencies into a derived sandbox image (6.5, step 6) |
+| Tests fail with *ModuleNotFoundError* / *Cannot find module* | The project's dependencies are not installed. Enable Package sources (6.6). The task timeline says *Project dependencies are not installed* when they are off |
+| Dependency step fails with `403 ... is not an allowed package source` | The registry or a download host is missing from **Allowed hosts**. `docker compose logs package-proxy` shows every refused host |
+| Dependency step fails with SSL / certificate errors | An internal mirror or TLS-inspecting proxy: paste its CA under Package sources → CA certificate (pip, npm), or use a derived image (Java, .NET) |
+| Dependency step times out behind a corporate proxy | Set `PACKAGE_PROXY_UPSTREAM` in `.env` and run `docker compose up -d package-proxy` |
+| Alerts appear in CodePilot but no e-mail or chat message arrives | Check `docker compose logs alertmanager-config` (which channels are configured) and `docker compose logs alertmanager` (delivery errors), then run `make alerts-test` |
 | Agent step fails with `LLMProviderError` | Run *Test connection* under Integrations. Check that the model id matches what the server serves and the context window is right |
 | Indexing shows "Semantic search off" | No embedding model is assigned (Admin Settings → Configuration → Repository Indexing), or the selected model doesn't serve `/v1/embeddings`. Keyword/symbol search still works |
 | Index run failed: "No connected GitLab account" | Index runs use the requesting user's GitLab token. The local administrator has none, so sign in with GitLab to index |

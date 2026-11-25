@@ -9,6 +9,10 @@ COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project
 COPY . .
 RUN rm -rf tests .pytest-pg .venv
+# Tree-sitter grammars are downloaded here, at build time, so the running system never fetches them (air-gap).
+ENV TREE_SITTER_LANGUAGE_PACK_CACHE_DIR=/opt/tree-sitter
+RUN /opt/venv/bin/python -m app.modules.repository_intelligence.grammars download \
+    && rm -rf /opt/tree-sitter/tree-sitter-language-pack/*/bundles
 
 FROM python:3.12-slim
 # git: the workflow worker clones and pushes repositories (token injected via env-scoped git config, never argv).
@@ -18,7 +22,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends git ca-certific
     && mkdir -p /data/repositories /data/execution && chown -R codepilot:codepilot /data
 COPY --from=build /opt/venv /opt/venv
 COPY --from=build --chown=codepilot:codepilot /app /app
-ENV PATH=/opt/venv/bin:$PATH PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 GIT_TERMINAL_PROMPT=0
+COPY --from=build --chown=codepilot:codepilot /opt/tree-sitter /opt/tree-sitter
+ENV PATH=/opt/venv/bin:$PATH PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 GIT_TERMINAL_PROMPT=0 \
+    TREE_SITTER_LANGUAGE_PACK_CACHE_DIR=/opt/tree-sitter
 WORKDIR /app
 USER codepilot
 EXPOSE 8000

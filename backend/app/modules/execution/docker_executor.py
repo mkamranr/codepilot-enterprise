@@ -6,6 +6,10 @@ socket proxy). The API and workflow workers never execute repository code.
 Every container: non-root, no capabilities, no-new-privileges, read-only root FS, tmpfs scratch,
 CPU/memory/PID limits, wall-clock timeout, network disabled unless the profile explicitly allows it,
 no Docker socket, no host mounts other than a per-run copy of the workspace.
+
+Dependency step (optional, see ``dependency_cache.py``): commands of kind ``dependencies`` run first in a container
+attached only to the internal dependency network, where the one reachable service is the package proxy (an
+allow-list of registries or internal mirrors). Their output is cached; the tests then run with no network.
 """
 
 import logging
@@ -17,8 +21,9 @@ from typing import Any
 from app.config import get_settings
 from app.core.exceptions import ExecutionError
 from app.core.redaction import redact_text
+from app.modules.execution import dependency_cache
 from app.modules.execution.result_collector import collect_junit, totals
-from app.modules.execution.schemas import CommandResult, SandboxRequest, SandboxResult
+from app.modules.execution.schemas import CommandResult, SandboxCommand, SandboxRequest, SandboxResult
 
 log = logging.getLogger(__name__)
 MAX_OUTPUT = 200_000
@@ -26,21 +31,35 @@ SANDBOX_UID = "1000:1000"
 REPORT_DIR = ".codepilot"
 
 
-def container_config(req: SandboxRequest, argv: list[str], host_workspace: str) -> dict[str, Any]:
+def container_config(req: SandboxRequest, argv: list[str], host_workspace: str,
+                     phase: str = "test") -> dict[str, Any]:
+    """``phase``: ``test`` (profile network policy, normally none) or ``dependencies`` (dependency network only)."""
     p = req.profile
-    network = p.network_policy == "bridge"
+    env = {**p.environment, "HOME": "/tmp/home", "CI": "true", "PYTHONDONTWRITEBYTECODE": "1",
+           "NPM_CONFIG_CACHE": "/tmp/npm", "XDG_CACHE_HOME": "/tmp/cache"}
+    if req.dependencies is not None:
+        env.update(dependency_cache.layout_env())
+    if phase == "dependencies":
+        if req.dependencies is None:
+            raise ExecutionError("Dependency commands need a dependency specification.")
+        settings = get_settings()
+        env.update(dependency_cache.install_env(req.dependencies, settings.package_proxy_url))
+        network_mode, network_disabled = settings.sandbox_dependency_network, False
+    elif p.network_policy == "bridge":
+        network_mode, network_disabled = "bridge", False
+    else:
+        network_mode, network_disabled = "none", True
     return {
         "image": p.image,
         "command": argv,
         "user": SANDBOX_UID,
         "working_dir": "/workspace",
-        "environment": {**p.environment, "HOME": "/tmp/home", "CI": "true", "PYTHONDONTWRITEBYTECODE": "1",
-                        "NPM_CONFIG_CACHE": "/tmp/npm", "XDG_CACHE_HOME": "/tmp/cache"},
+        "environment": env,
         "volumes": {host_workspace: {"bind": "/workspace", "mode": "rw"}},
         "tmpfs": {"/tmp": "rw,nosuid,nodev,size=512m"},
         "read_only": True,
-        "network_disabled": not network,
-        "network_mode": "bridge" if network else "none",
+        "network_disabled": network_disabled,
+        "network_mode": network_mode,
         "cap_drop": ["ALL"],
         "security_opt": ["no-new-privileges:true"],
         "pids_limit": p.pids_limit,
@@ -74,7 +93,12 @@ class DockerSandboxExecutor:
         if dest.exists():
             shutil.rmtree(dest)
         shutil.copytree(src, dest, symlinks=True, ignore=shutil.ignore_patterns(".git"))
-        (dest / REPORT_DIR).mkdir(exist_ok=True)
+        reserved = dest / REPORT_DIR  # ours: never trust a .codepilot shipped by the repository (may be a symlink)
+        if reserved.is_symlink() or reserved.is_file():
+            reserved.unlink()
+        elif reserved.is_dir():
+            shutil.rmtree(reserved)
+        reserved.mkdir()
         host_root = self.settings.execution_data_host_dir or str(self.settings.execution_data_dir)
         return dest, f"{host_root.rstrip('/')}/{req.run_id}/workspace"
 
@@ -92,15 +116,54 @@ class DockerSandboxExecutor:
         self._ensure_image(req.profile.image)
         workspace, host_workspace = self._prepare_workspace(req)
         results: list[CommandResult] = []
+        deps = [c for c in req.commands if c.kind == "dependencies"]
+        others = [c for c in req.commands if c.kind != "dependencies"]
         try:
-            for cmd in req.commands:
+            if req.dependencies is not None:
+                dependency_cache.prepare_home(workspace, req.dependencies, self.settings.package_proxy_url)
+                if deps:
+                    failure = self._dependencies(req, deps, workspace, host_workspace, results)
+                    if failure:
+                        return SandboxResult(run_id=req.run_id, results=results, error=failure)
+            elif deps:
+                raise ExecutionError("Dependency commands need a dependency specification.")
+            for cmd in others:
                 results.append(self._run_one(req, cmd.kind, cmd.command, cmd.argv, workspace, host_workspace))
         finally:
             shutil.rmtree(workspace.parent, ignore_errors=True)
         return SandboxResult(run_id=req.run_id, results=results)
 
+    def _dependencies(self, req: SandboxRequest, deps: list[SandboxCommand], workspace: Path, host_workspace: str,
+                      results: list[CommandResult]) -> str | None:
+        """Restore from the cache or install; returns an error message when installation failed."""
+        spec = req.dependencies
+        assert spec is not None
+        cache = dependency_cache.DependencyCache(self.settings.execution_data_dir / dependency_cache.CACHE_DIR,
+                                                 self.settings.sandbox_dependency_cache_max_mb)
+        key = dependency_cache.cache_key(req, workspace)
+        start = time.monotonic()
+        if spec.cache_enabled and cache.restore(key, workspace, spec.paths):
+            results.append(CommandResult(
+                command="restore dependencies from cache", kind="dependencies", status="passed", exit_code=0,
+                duration_ms=int((time.monotonic() - start) * 1000),
+                output=f"[codepilot] Restored {', '.join(spec.paths)} from the dependency cache (key {key[:12]})."))
+            return None
+        dependency_cache.write_allowlist(self.settings.execution_data_dir, spec.allowed_hosts)
+        for cmd in deps:
+            r = self._run_one(req, cmd.kind, cmd.command, cmd.argv, workspace, host_workspace, phase="dependencies")
+            results.append(r)
+            if r.status != "passed":
+                return f"Dependency installation failed ({cmd.command}); tests were not run."
+        dependency_cache.clean_install_scratch(workspace)
+        if spec.cache_enabled:
+            try:
+                cache.store(key, workspace, spec.paths)
+            except OSError:
+                log.warning("Could not store dependencies in the cache", exc_info=True)
+        return None
+
     def _run_one(self, req: SandboxRequest, kind: str, command: str, argv: list[str], workspace: Path,
-                 host_workspace: str) -> CommandResult:
+                 host_workspace: str, phase: str = "test") -> CommandResult:
         report_dir = workspace / REPORT_DIR
         # A previous command may have replaced the report dir with a symlink to a host path: reset it.
         if report_dir.is_symlink() or not report_dir.is_dir():
@@ -113,7 +176,7 @@ class DockerSandboxExecutor:
             if old.is_symlink() or old.is_file():
                 old.unlink()
         start = time.monotonic()
-        container = self.docker.containers.create(**container_config(req, argv, host_workspace))
+        container = self.docker.containers.create(**container_config(req, argv, host_workspace, phase))
         status, exit_code = "error", None
         try:
             container.start()

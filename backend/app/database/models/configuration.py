@@ -95,6 +95,11 @@ class ExecutionProfile(UUIDPk, Timestamps, Base):
     detect_files: Mapped[list[str]] = mapped_column(JSONB, default=list)
     environment: Mapped[dict] = mapped_column(JSONB, default=dict)
     package_install_policy: Mapped[str] = mapped_column(String(30), default="deny")
+    # Dependency step (needs Package sources enabled): [{"command": "npm ci --ignore-scripts",
+    # "when_exists": ["package-lock.json"], "unless_exists": ["node_modules"]}]
+    dependency_commands: Mapped[list[dict]] = mapped_column(JSONB, default=list)
+    dependency_paths: Mapped[list[str]] = mapped_column(JSONB, default=list)  # cached, e.g. ["node_modules"]
+    dependency_key_files: Mapped[list[str]] = mapped_column(JSONB, default=list)  # cache key, e.g. ["package*.json"]
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
 
 

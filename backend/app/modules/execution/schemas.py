@@ -12,8 +12,28 @@ class SandboxProfile(BaseModel):
     environment: dict[str, str] = Field(default_factory=dict)
 
 
+class DependencySpec(BaseModel):
+    """Dependency step of a sandbox run (commands with ``kind == "dependencies"``).
+
+    The commands run first, in a container whose only network is the dependency network (reachable: the package
+    proxy, which allows only ``allowed_hosts``). The installed ``paths`` are cached per ``cache_scope`` (project)
+    and key files, then the remaining commands run with no network at all.
+    """
+
+    paths: list[str] = Field(default_factory=list)
+    key_files: list[str] = Field(default_factory=list)
+    cache_scope: str
+    cache_enabled: bool = True
+    allowed_hosts: list[str] = Field(default_factory=list)
+    pip_index_url: str | None = None
+    npm_registry: str | None = None
+    maven_mirror_url: str | None = None
+    nuget_source_url: str | None = None
+    ca_certificate: str | None = None
+
+
 class SandboxCommand(BaseModel):
-    kind: str = "test"
+    kind: str = "test"  # test | lint | build | dependencies
     command: str
     argv: list[str]
 
@@ -24,6 +44,7 @@ class SandboxRequest(BaseModel):
     workspace: str  # path of the task workspace, relative to REPOSITORY_DATA_DIR
     profile: SandboxProfile
     commands: list[SandboxCommand]
+    dependencies: DependencySpec | None = None
 
 
 class TestCase(BaseModel):

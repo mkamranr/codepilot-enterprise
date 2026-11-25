@@ -1,6 +1,8 @@
 # Linux/macOS developer and deployment shortcuts. On Windows use scripts/dev.ps1.
-.PHONY: init check test backend-test frontend-test contract images sandbox-images save-images up down logs \
-        monitoring backup restore restore-verify release dashboards e2e eval eval-validate eval-selftest
+.PHONY: init check test backend-test frontend-test contract images sandbox-images save-images offline-bundle \
+        preflight up down logs \
+        monitoring alerts-reload alerts-test backup restore restore-verify release dashboards e2e eval eval-validate \
+        eval-selftest
 
 VERSION ?= $(shell cat VERSION)
 PREFIX  ?= codepilot
@@ -42,12 +44,14 @@ sandbox-images:
 	  docker build -t $(PREFIX)/sandbox-$$lang:1.0 infrastructure/docker/sandbox/$$lang; \
 	done
 
-save-images: ## bundle every image the deployment needs for transfer into the air-gapped network
-	docker compose pull --ignore-buildable postgres redis qdrant docker-proxy
-	docker save -o codepilot-images-$(VERSION).tar \
-	  $(PREFIX)/backend:$(VERSION) $(PREFIX)/web:$(VERSION) \
-	  $(PREFIX)/sandbox-python:1.0 $(PREFIX)/sandbox-node:1.0 $(PREFIX)/sandbox-dotnet:1.0 $(PREFIX)/sandbox-java:1.0 \
-	  postgres:16-alpine redis:7-alpine qdrant/qdrant:v1.12.4 tecnativa/docker-socket-proxy:0.3
+save-images: ## every image the deployment needs in one tar (the offline bundle includes them too)
+	scripts/offline/images.sh --external | xargs -n1 docker pull --quiet
+	docker save -o codepilot-images-$(VERSION).tar $$(scripts/offline/images.sh)
+
+offline-bundle: ## air-gapped installation bundle in dist/ (docs/OFFLINE_INSTALL.md); ARGS=--no-build|--allow-dirty
+	scripts/offline/build-bundle.sh $(ARGS)
+preflight: ## check .env, images, compose configuration and host before starting
+	scripts/offline/preflight.sh
 
 up:
 	docker compose up -d
@@ -55,8 +59,16 @@ down:
 	docker compose down
 logs:
 	docker compose logs -f backend worker sandbox-worker
-monitoring: ## start Prometheus + Grafana as well
+monitoring: ## start Prometheus, Alertmanager + Grafana as well
 	docker compose --profile monitoring up -d
+alerts-reload: ## apply changed ALERT_* settings from .env
+	docker compose --profile monitoring up -d --force-recreate alertmanager-config alertmanager
+alerts-test: ## send a test alert through every configured channel (resolves after 5 minutes)
+	docker compose exec alertmanager amtool alert add CodePilotTestAlert severity=warning \
+	  --annotation=summary="Test alert from make alerts-test" \
+	  --annotation=description="Alert delivery works. It resolves by itself in about 5 minutes." \
+	  --alertmanager.url=http://127.0.0.1:9093
+	@echo "Sent. Expect it in CodePilot (bell icon) and your ALERT_* channels within about a minute."
 
 # Backups: BACKUP_DIR=/var/backups/codepilot KEEP=14 make backup ; make restore FROM=/var/backups/codepilot/codepilot-...
 BACKUP_DIR ?= /var/backups/codepilot

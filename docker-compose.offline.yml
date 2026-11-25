@@ -1,0 +1,22 @@
+# Air-gapped override: never contact a registry. Every image must already be loaded (scripts/offline/install.sh
+# loads them from the offline bundle). Enabled through COMPOSE_FILE in .env, which install.sh sets:
+#
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.offline.yml
+#
+# A backend test checks that every service in docker-compose.yml is listed here.
+services:
+  nginx: { pull_policy: never }
+  backend: { pull_policy: never }
+  worker: { pull_policy: never }
+  scheduler: { pull_policy: never }
+  sandbox-worker: { pull_policy: never }
+  docker-proxy: { pull_policy: never }
+  package-proxy: { pull_policy: never }
+  migrate: { pull_policy: never }
+  postgres: { pull_policy: never }
+  redis: { pull_policy: never }
+  qdrant: { pull_policy: never }
+  prometheus: { pull_policy: never }
+  alertmanager-config: { pull_policy: never }
+  alertmanager: { pull_policy: never }
+  grafana: { pull_policy: never }

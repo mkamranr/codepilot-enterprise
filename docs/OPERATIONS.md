@@ -1,7 +1,8 @@
 # CodePilot Enterprise - Operations runbook
 
 This guide is for the people who run CodePilot after it is installed ([DEPLOYMENT.md](DEPLOYMENT.md)). It covers:
-- monitoring and alerts
+- monitoring, alerts and alert delivery
+- project dependencies in sandboxes (package proxy and cache)
 - backups and restores
 - upgrades
 - scaling
@@ -16,7 +17,9 @@ Run every command in the installation directory (for example `/opt/codepilot`).
 | Status of all services | `docker compose ps` |
 | Follow logs | `docker compose logs -f backend worker sandbox-worker` |
 | Readiness, including dependencies | `docker compose exec backend python -c "import urllib.request;print(urllib.request.urlopen('http://127.0.0.1:8000/health/ready').read().decode())"` |
-| Start monitoring | `make monitoring` |
+| Check configuration, images and host | `make preflight` |
+| Start monitoring and alert delivery | `make monitoring` |
+| Send a test alert | `make alerts-test` |
 | Back up now | `make backup` |
 | Check a backup | `make restore-verify FROM=/var/backups/codepilot/codepilot-YYYYMMDD-HHMMSS` |
 | Restore | `make restore FROM=/var/backups/codepilot/codepilot-YYYYMMDD-HHMMSS` |
@@ -31,11 +34,12 @@ Run every command in the installation directory (for example `/opt/codepilot`).
 | `backend` | API, live task updates, `/metrics` | Clients reconnect automatically |
 | `worker` | LangGraph workflows, indexing and maintenance queues | The running step is retried from the last checkpoint |
 | `sandbox-worker` | Test runs in sandbox containers (the only service with Docker access) | Interrupted runs are redelivered |
+| `package-proxy` | Allow-list proxy for package registries; the only thing dependency steps can reach ([section 11](#11-project-dependencies-in-sandboxes)) | A dependency step running at that moment fails; the next run retries |
 | `scheduler` | Every 2 min re-queues stalled tasks; every 5 min refreshes indexes | No user impact |
 | `postgres` | All state: tasks, checkpoints, audit log, configuration, encrypted secrets | **Everything stops**, so back it up |
 | `redis` | Celery queues, rate-limit counters, live-event fan-out | Queued jobs are recovered by the scheduler |
 | `qdrant` | Code search vectors | Search degrades to keyword search; re-index to rebuild |
-| `prometheus`, `grafana` | Monitoring, started with `--profile monitoring` | None |
+| `prometheus`, `alertmanager`, `grafana` | Monitoring and alert delivery, started with `--profile monitoring` | Alerts are delayed until it is back |
 
 All containers write JSON logs. Each container keeps at most `LOG_MAX_FILES` files of `LOG_MAX_SIZE` each (defaults: 5 files of 20 MB).
 
@@ -69,9 +73,46 @@ This means worker activity is measured even though workers have no HTTP endpoint
 2. Write the same value to `infrastructure/prometheus/metrics_token`.
 3. Uncomment the `authorization` block in `infrastructure/prometheus/prometheus.yml` and mount the file into the prometheus container.
 
-### Alerts
+### Alert delivery
 
-The alert rules live in `infrastructure/prometheus/alerts.yml`. Prometheus evaluates them (see the **Alerts** tab at port 9090 inside the network, or Grafana → Alerting). To get notified by e-mail or chat, add an Alertmanager and point Prometheus at it.
+Prometheus evaluates the rules in `infrastructure/prometheus/alerts.yml` and sends firing and resolved alerts to Alertmanager, which is part of `make monitoring`. Alertmanager delivers them:
+
+- **In CodePilot, always.** Every user who can manage settings gets a notification (bell icon), and each alert is recorded in the audit log (`ops.alert_firing`, `ops.alert_resolved`). This needs no configuration.
+- **By e-mail, Slack, Microsoft Teams or a generic webhook**, once you set the `ALERT_*` variables in `.env`. Configure at least one: these channels still reach people when CodePilot itself is down.
+
+| Variable | Purpose |
+|---|---|
+| `ALERT_EMAIL_TO` | Comma-separated recipients |
+| `ALERT_EMAIL_FROM`, `ALERT_SMTP_HOST` | Sender and SMTP relay as `host:port` (for example `smtp.corp.example:587`) |
+| `ALERT_SMTP_USERNAME`, `ALERT_SMTP_PASSWORD`, `ALERT_SMTP_REQUIRE_TLS` | SMTP authentication and STARTTLS (default `true`) |
+| `ALERT_SLACK_WEBHOOK_URL`, `ALERT_SLACK_CHANNEL` | Slack incoming webhook (or a Slack-compatible one, such as Mattermost or Rocket.Chat) |
+| `ALERT_TEAMS_WEBHOOK_URL` | Microsoft Teams incoming webhook |
+| `ALERT_WEBHOOK_URL` | Anything that accepts the Alertmanager webhook format: PagerDuty and Opsgenie bridges, ticketing integrations |
+| `ALERT_HTTP_PROXY` | Outbound proxy for the channels above |
+| `ALERT_REPEAT_INTERVAL`, `ALERT_CRITICAL_REPEAT_INTERVAL` | How often a still-firing alert is sent again (defaults `4h` and `1h`) |
+
+Routing:
+- `critical` and `warning` alerts go to every configured channel and to CodePilot.
+- `info` alerts (an approval waiting for more than a day) only go to CodePilot.
+- While `CodePilotBackendDown` fires, `CodePilotMetricsStale` is suppressed, because it would only repeat the same news.
+
+Apply changes and test the delivery:
+```bash
+make alerts-reload       # re-renders the Alertmanager configuration from .env and restarts Alertmanager
+make alerts-test         # sends "CodePilotTestAlert"; it resolves by itself after about 5 minutes
+docker compose logs alertmanager-config     # shows which channels are configured, or why the configuration failed
+docker compose logs alertmanager            # delivery errors (SMTP refused, webhook 4xx)
+```
+
+The `alertmanager-config` service renders `alertmanager.yml` from `.env` into a Docker volume when the monitoring stack starts, so the SMTP password never sits in a file in the installation directory. The in-app webhook (`http://backend:8000/internal/alerts`) is not proxied by nginx, and it needs a token derived from `SESSION_SECRET`. If you rotate `SESSION_SECRET`, run `make alerts-reload`.
+
+The Alertmanager UI (silences, current alerts) listens on port 9093 inside the Docker network only. To reach it, use an SSH tunnel or `docker compose exec alertmanager amtool alert query --alertmanager.url=http://127.0.0.1:9093`. To silence an alert during maintenance:
+```bash
+docker compose exec alertmanager amtool silence add alertname=CodePilotSandboxErrors --duration=2h \
+  --comment="maintenance" --alertmanager.url=http://127.0.0.1:9093
+```
+
+### Alert reference
 
 | Alert | Severity | Meaning | What to do |
 |---|---|---|---|
@@ -80,7 +121,7 @@ The alert rules live in `infrastructure/prometheus/alerts.yml`. Prometheus evalu
 | `CodePilotOptionalDependencyDown` | warning | Qdrant, the AI provider or GitLab is unreachable or disabled | Open Admin Settings → Configuration → System health, which shows the failing check. For the LLM endpoint, use **Test connection** in AI & Agents. |
 | `CodePilotMetricsStale` | warning | The gauges have stopped refreshing | Run `docker compose logs backend \| grep "Metrics refresh failed"`. This is usually a database problem, so dashboards show old values. |
 | `CodePilotStalledTasks` | warning | Running tasks without a worker heartbeat for more than 5 minutes | Check `docker compose ps worker sandbox-worker`. The scheduler re-queues stalled tasks automatically. If tasks stay stalled, see [section 6](#6-recovery-after-restarts-and-failures). |
-| `CodePilotQueueBacklog` | warning | More than 20 jobs waiting in a queue for 15 minutes | Workers are busy or down. Scale the workers ([section 5](#5-scaling)), or check whether the LLM endpoint is slow (Agents dashboard, average duration). |
+| `CodePilotQueueBacklog` | warning | More than 20 jobs waiting in a queue for 15 minutes | Workers are busy or down. Scale the workers (*Scaling* in [section 5](#5-upgrades)), or check whether the LLM endpoint is slow (Agents dashboard, average duration). |
 | `CodePilotHighErrorRate` | warning | More than 5% of API requests return 5xx | The Overview dashboard ("Errors by route") shows which route. Then check `docker compose logs backend`. Every error response carries a `request_id` that you can search for in the logs. |
 | `CodePilotSlowApi` | warning | p95 latency above 2 s (live streams excluded) | Check the "Slowest routes" table, plus database load and host CPU. |
 | `CodePilotAgentFailures` | warning | More than 5 failed agent executions in the last hour | The LLM endpoint is the usual cause (timeouts, context length). Look at a failed task's timeline and AI & Agents → Test connection. |
@@ -179,6 +220,8 @@ Without the key, the secrets must be re-entered and users must sign in to GitLab
    ```
 4. Run `docker compose ps`. Every service should be `running` or `healthy`, and `migrate` should have exited with 0. Open the UI and look at Admin Settings → System health.
 
+New services in a release (for example `package-proxy` in 0.2.0) are created by `docker compose up -d`. Run `make monitoring` again to create new monitoring services (`alertmanager` in 0.2.0). Air-gapped installations upgrade from the new offline bundle instead: see [OFFLINE_INSTALL.md](OFFLINE_INSTALL.md), section 6.
+
 Running tasks survive the upgrade: they continue from their last checkpoint on the new version.
 
 **Rolling back.** Check out the previous version and rebuild. If the new version changed the schema (see the CHANGELOG), restore the backup you took in step 2. Migrations are only tested forwards.
@@ -249,6 +292,12 @@ make release ARGS=--images       # also dist/codepilot-enterprise-<version>-imag
 ```
 The version comes from `VERSION` and must have an entry in `CHANGELOG.md`. To install from the images archive, run `gunzip -c codepilot-enterprise-<version>-images.tar.gz | docker load` and then `docker compose up -d`; no build is needed on the server.
 
+For air-gapped networks, build the offline bundle instead. It has every image, the source, an installer and checksums in one file:
+```bash
+make offline-bundle              # dist/codepilot-enterprise-<version>-offline.tar + .sha256
+```
+See [OFFLINE_INSTALL.md](OFFLINE_INSTALL.md).
+
 ---
 
 ## 10. Evaluating a model
@@ -258,3 +307,34 @@ Before switching models or prompt versions, and after upgrades, run the AI evalu
 make eval LLM_URL=http://vllm.internal:8000/v1 MODEL=qwen2.5-coder-32b-instruct
 ```
 It runs CodePilot on 10 reproducible scenarios and scores the committed code with hidden tests. Metrics: correctness, regressions, unnecessary changes, iterations, tokens, duration. The report is written to `evaluation/reports/`. Details are in [evaluation/README.md](../evaluation/README.md). Run it on a workstation or CI runner, not on the production server.
+
+---
+
+## 11. Project dependencies in sandboxes
+
+Tests that need the project's packages (anything beyond the tools baked into the sandbox images) use the **dependency step** of the execution profile. It is enabled under Admin Settings → Configuration → Execution → **Package sources**, and is off by default.
+
+How a test run works:
+1. The sandbox worker copies the task workspace and computes a cache key. The key covers the project, the image, the dependency commands and the content of the manifests and lock files (`requirements*.txt`, `package-lock.json`, `pom.xml`, `*.csproj` ...).
+2. **Cache hit:** the dependency folders (`node_modules`, `.codepilot/python`, `.codepilot/m2`, `.codepilot/nuget`) are copied in. No network is used.
+3. **Cache miss:** the dependency commands (`pip install --user -r requirements.txt`, `npm ci --ignore-scripts`, `mvn dependency:go-offline`, `dotnet restore`) run in a sandbox container attached only to the internal `codepilot-sandbox-deps` network. The only reachable service there is `package-proxy`, which forwards connections to the allowed hosts and refuses everything else. The result is stored in the cache.
+4. The tests run in a new container with **no network**, exactly as without the dependency step.
+
+The dependency container has the same hardening as test containers: non-root, read-only root filesystem, no capabilities, resource limits. npm runs with `--ignore-scripts`, so package install scripts do not run. Python source packages can still run their build step, which is why the egress is restricted to the allow-list.
+
+| Task | How |
+|---|---|
+| See what the proxy allowed or refused | `docker compose logs package-proxy \| grep package_proxy.connect` |
+| Use an internal mirror (Nexus, Artifactory) | Package sources: set the mirror URLs, and remove the public registries from *Allowed hosts* |
+| Go through a corporate proxy | `PACKAGE_PROXY_UPSTREAM=http://proxy.corp:8080` in `.env`, then `docker compose up -d package-proxy` |
+| Internal CA (mirror or TLS inspection) | Package sources → *CA certificate*. It covers pip and npm. For Maven and .NET, add the CA to a derived sandbox image |
+| Disk used by the cache | `du -sh $EXECUTION_DATA_HOST_DIR/.dependency-cache`. The least recently used entries are removed above `SANDBOX_DEPENDENCY_CACHE_MAX_MB` (default 20 GB) |
+| Clear the cache | `sudo rm -rf <EXECUTION_DATA_HOST_DIR>/.dependency-cache` (rebuilt on the next runs) |
+| Require a human to approve installs | Set the profile's `package_install_policy` to `approval` |
+
+Per-profile settings (Execution profiles → Edit):
+- `dependency_commands`: run in order. `when_exists` and `unless_exists` match file names at the repository root.
+- `dependency_paths`: the folders that are cached and restored.
+- `dependency_key_files`: the files whose content forms the cache key. A name without `/` matches at any depth.
+
+**Maven.** `mvn dependency:go-offline` does not resolve everything: some plugins (for example Surefire test providers) load dependencies only when the tests run. If an offline test run reports *Cannot access central in offline mode*, build a derived Java image that has run the project's tests once, or add a second dependency command such as `mvn -B -q dependency:resolve-plugins`.

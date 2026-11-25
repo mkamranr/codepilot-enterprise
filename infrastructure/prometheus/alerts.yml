@@ -1,5 +1,5 @@
 # CodePilot alert rules. Shown in Prometheus (Alerts tab) and Grafana; route them with Alertmanager if you run one.
-# Runbook for each alert: docs/OPERATIONS.md, section "Alerts".
+# Runbook for each alert: docs/OPERATIONS.md, section "Alert reference"; delivery: section "Alert delivery".
 groups:
   - name: codepilot
     rules:

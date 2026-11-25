@@ -81,6 +81,13 @@ execution_profiles:
     timeout_seconds: 900
     detect_files: [pyproject.toml, requirements.txt, setup.py, setup.cfg, pytest.ini]
     allowed_commands: ["pytest*", "python -m pytest*", "ruff check*", "ruff format --check*", "mypy*", "flake8*", "python -m unittest*"]
+    package_install_policy: allow
+    dependency_commands:
+      - {command: "python -m pip install --user --no-warn-script-location -r requirements.txt", when_exists: [requirements.txt]}
+      - {command: "python -m pip install --user --no-warn-script-location -r requirements-dev.txt", when_exists: [requirements-dev.txt]}
+      - {command: "python -m pip install --user --no-warn-script-location -r requirements-test.txt", when_exists: [requirements-test.txt]}
+    dependency_paths: [.codepilot/python]
+    dependency_key_files: ["requirements*.txt"]
     default_commands:
       - {kind: test, command: "python -m pytest -q --junitxml=.codepilot/junit.xml"}
       - {kind: lint, command: "ruff check .", when_exists: [ruff.toml, .ruff.toml]}
@@ -92,6 +99,12 @@ execution_profiles:
     timeout_seconds: 900
     detect_files: [package.json]
     allowed_commands: ["npm test*", "npm run test*", "npm run lint*", "npm run typecheck*", "npm run build*", "npx tsc --noEmit*"]
+    package_install_policy: allow
+    dependency_commands:
+      - {command: "npm ci --ignore-scripts --no-audit --no-fund", when_exists: [package-lock.json], unless_exists: [node_modules]}
+      - {command: "npm install --ignore-scripts --no-audit --no-fund", when_exists: [package.json], unless_exists: [package-lock.json, node_modules]}
+    dependency_paths: [node_modules]
+    dependency_key_files: [package.json, package-lock.json]
     default_commands:
       - {kind: test, command: "npm test --silent"}
   - name: .NET
@@ -102,6 +115,11 @@ execution_profiles:
     timeout_seconds: 1200
     detect_files: ["*.sln", "*.csproj"]
     allowed_commands: ["dotnet test*", "dotnet build*"]
+    package_install_policy: allow
+    dependency_commands:
+      - {command: "dotnet restore", when_exists: ["*.sln", "*.csproj"]}
+    dependency_paths: [.codepilot/nuget]
+    dependency_key_files: ["*.sln", "*.csproj", Directory.Packages.props, Directory.Build.props, packages.lock.json, NuGet.Config, nuget.config]
     default_commands:
       - {kind: test, command: "dotnet test --nologo"}
   - name: Java
@@ -112,5 +130,10 @@ execution_profiles:
     timeout_seconds: 1200
     detect_files: [pom.xml, build.gradle, build.gradle.kts]
     allowed_commands: ["mvn -o*", "gradle --offline*", "./gradlew --offline*"]
+    package_install_policy: allow
+    dependency_commands:
+      - {command: "mvn dependency:go-offline -B -q", when_exists: [pom.xml]}
+    dependency_paths: [.codepilot/m2]
+    dependency_key_files: [pom.xml]
     default_commands:
       - {kind: test, command: "mvn -o -q test", when_exists: [pom.xml]}
