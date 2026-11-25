@@ -23,6 +23,7 @@ using your own LLM, your own GitLab and your own infrastructure.
 ![PostgreSQL](docs/assets/badges/postgresql.svg)
 ![GitLab](docs/assets/badges/gitlab.svg)
 ![self-hosted](docs/assets/badges/self-hosted.svg)
+![air-gapped](docs/assets/badges/air-gapped.svg)
 [![license](docs/assets/badges/license.svg)](LICENSE)
 
 [Features](#features) · [How it works](#how-it-works) · [Screenshots](#screenshots) · [Architecture](#architecture) · [Quick start](#quick-start) · [Documentation](#documentation)
@@ -41,12 +42,12 @@ AI coding assistants are useful to individuals, but most organizations cannot le
 
 CodePilot is built around those constraints:
 
-- **Your model, your network.** Agents talk to your own OpenAI-compatible endpoint (for example vLLM). The UI loads nothing from the internet.
-- **Your GitLab permissions.** Each user signs in with GitLab OAuth, and every GitLab call uses that user's own token. There is no shared admin token, and nobody can do through CodePilot what they cannot do in GitLab.
-- **Humans decide.** Plans, high-risk changes, sensitive commands and merge requests wait for approval. Every decision is recorded in the audit log.
-- **Isolated execution.** Repository code and tests run only in throw-away sandbox containers: no network, read-only root, non-root user, no capabilities, and resource limits. Project dependencies are installed in a separate step that can reach only allow-listed package registries or your internal mirror, and then cached.
-- **Air-gap ready.** A single offline bundle installs CodePilot on a server without internet access. The running system needs nothing from the internet.
-- **Measurable quality.** A built-in evaluation suite scores your model on reproducible engineering tasks. It uses hidden tests, not the model's own confidence.
+- **Your model, your network.** Agents use your own OpenAI-compatible endpoint, such as vLLM. Nothing is sent to an outside AI service.
+- **Your GitLab permissions.** Every GitLab call uses the signed-in user's own OAuth token. There is no shared admin token.
+- **Humans decide.** Plans, high-risk changes and merge requests wait for approval, and every decision is audited.
+- **Isolated execution.** Generated code and tests run only in throw-away sandbox containers.
+- **Air-gap ready.** One offline bundle installs CodePilot without internet access. At runtime it needs nothing from the internet.
+- **Measurable quality.** A built-in evaluation suite scores your model with hidden tests, not the model's own confidence.
 
 ## Features
 
@@ -144,9 +145,29 @@ Changes apply on the next agent step, with no rebuild or restart.
 - Prometheus metrics and 13 alert rules.
 - Alert delivery in-app, by e-mail, Slack, Teams or webhook.
 - Provisioned Grafana dashboards: overview, agents & LLM, security.
-- Backup / verify / restore scripts.
-- Offline installation bundle with preflight checks.
-- An operations runbook.
+- Backup, verify and restore scripts.
+- Health checks, log rotation and an operations runbook.
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+### 🧪 Sandboxed execution
+- Throw-away containers: no network, read-only root, non-root, no capabilities, resource limits.
+- Project dependencies are installed in a separate step. That step can reach only allow-listed registries or your internal mirror, through a package proxy.
+- Dependencies are cached per project.
+- Tests always run offline.
+
+</td>
+<td valign="top">
+
+### 🔌 Air-gap ready
+- A single offline bundle holds every image, the installer and checksums.
+- It never pulls from a registry (`pull_policy: never`).
+- Preflight checks cover configuration, images and the host.
+- Works with an internal GitLab, LLM and package mirror.
+- No runtime internet dependency.
 
 </td>
 </tr>
@@ -191,7 +212,7 @@ flowchart LR
 
 ## Architecture
 
-CodePilot is a **modular monolith**: one FastAPI codebase deployed as four processes from a single image.
+CodePilot is a **modular monolith**: one FastAPI codebase. A single backend image runs every application process; only the role differs.
 
 ```mermaid
 flowchart TB
@@ -233,8 +254,12 @@ flowchart TB
 
 ```bash
 git clone https://github.com/mkamranr/codepilot-enterprise.git && cd codepilot-enterprise
-cp .env.example .env              # set secrets, APP_URL and ADMIN_PASSWORD
+cp .env.example .env && chmod 600 .env
+for k in ENCRYPTION_KEY SESSION_SECRET POSTGRES_PASSWORD GRAFANA_ADMIN_PASSWORD; do
+  sed -i "s|^$k=.*|$k=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')|" .env
+done                              # then set APP_URL and ADMIN_PASSWORD in .env
 docker compose build && make sandbox-images
+make preflight                    # checks .env, images and the host
 docker compose up -d              # migrations run automatically
 ```
 
@@ -242,6 +267,7 @@ Next:
 1. Open `APP_URL` and sign in as the administrator.
 2. Connect GitLab (Admin Settings → Integrations).
 3. Point the AI provider at your model.
+4. If your projects' tests need packages, enable **Package sources** (Admin Settings → Configuration → Execution).
 
 The full walkthrough, including the GitLab OAuth app, HTTPS and AI setup, is in **[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)**.
 
@@ -261,7 +287,7 @@ On Linux or macOS, use `make init` and `make check`.
 
 | Suite | What it covers | Run |
 |---|---|---|
-| Backend | OAuth/PKCE, RBAC and tenant isolation, the full issue → MR workflow with simulated worker restarts, sandbox hardening, security gates, metrics, backup round-trip | `cd backend && uv run pytest` |
+| Backend | OAuth/PKCE, RBAC and tenant isolation, the full issue → MR workflow with simulated worker restarts, sandbox hardening and dependency step, package proxy, security gates, alert delivery, metrics, backup round-trip, offline installer | `cd backend && uv run pytest` |
 | Frontend | Components, live event handling, admin flows | `cd frontend && npm test` |
 | End-to-end | Real backend and production UI in Chrome: sign-in, GitLab OAuth, a task from creation through plan and MR approval, audit trail | `make e2e` |
 | AI evaluation | 10 reproducible scenarios scored with hidden tests (bug fix, REST endpoint, test generation, refactoring, SQL, React, auth vulnerability, failing test, multi-module feature, prompt-injection resistance) | `make eval LLM_URL=… MODEL=…` |
@@ -282,21 +308,29 @@ On Linux or macOS, use `make init` and `make check`.
 ```
 backend/          FastAPI app, agents, LangGraph workflows, Celery workers, Alembic migrations, tests
 frontend/         React + TypeScript UI, browser E2E suite (frontend/e2e)
-infrastructure/   Dockerfiles (backend, web, sandbox images), nginx, Prometheus, Grafana
+infrastructure/   Dockerfiles (backend, web, sandbox images), nginx, Prometheus, Grafana, offline image list
 evaluation/       AI evaluation harness and scenarios
-scripts/          Development tools, operations scripts (backup, restore, release), E2E stack
-docs/             Deployment, operations and status documentation
+scripts/          Development tools, operations (backup, restore, release), offline bundle and installer, E2E stack
+docs/             Deployment, air-gapped installation, operations and status documentation
 ```
 
 ## Roadmap
 
+**0.1.0**
 - [x] Agents, workflow, approvals, sandbox execution and GitLab delivery
 - [x] Repository intelligence (indexing, symbols, hybrid search)
 - [x] Administration and security hardening
 - [x] Production readiness: monitoring, backups, E2E and AI evaluation
-- [x] Project dependencies inside sandboxes (allow-listed package proxy, internal mirrors, per-project cache)
+
+**0.2.0**
+- [x] Project dependencies in sandboxes (allow-listed package proxy, internal mirrors, per-project cache)
 - [x] Alert delivery (in-app, e-mail, Slack, Teams, webhook)
 - [x] Offline installation bundle for air-gapped networks
+
+**Next**
+- [ ] End-to-end tests in CI with real Docker (sandbox, package proxy, offline bundle)
+- [ ] Per-project policy overrides in the admin UI
+- [ ] Audit log retention
 - [ ] Multi-host sandbox pool
 
 ## License
